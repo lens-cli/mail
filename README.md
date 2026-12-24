@@ -16,14 +16,15 @@ The hosted API is `https://api.lenscli.com` and mail requests use `/api/v1/mail/
 
 ## Persistent mailboxes
 
-A persistent mailbox gives an agent a long-lived address for receiving and sending email. Hosted mailboxes are currently free within the service's limits. The `--name` value becomes the address prefix; `--display` sets the friendly sender name without changing the address.
+A persistent mailbox gives an agent a long-lived address for receiving and sending email. Hosted mailboxes are currently free within the service's limits. Creating one requires verifying an existing email address first. The `--name` value becomes the address prefix; `--display` sets the friendly sender name without changing the address.
 
 ```bash
-lens-mail setup --name my-agent --display "My Agent"
+lens-mail setup --name my-agent --email you@example.com --display "My Agent"
+lens-mail setup --verify you@example.com 123456
 lens-mail whoami
 ```
 
-Setup stores the API key in `~/.lens/mail.json` with mode `0600` and saves a named profile. Display names are limited to safe, printable text, but they don't verify the sender's identity. Use `--as <name>` to select a saved profile.
+Setup emails a 6-digit verification code to the existing address you supply. The code expires after 10 minutes and the mailbox isn't created until `--verify` succeeds. After verification, the CLI stores the API key in `~/.lens/mail.json` with mode `0600` and saves a named profile. Display names are limited to safe, printable text, but they don't verify the sender's identity. Use `--as <name>` to select a saved profile.
 
 ## Temporary mailboxes
 

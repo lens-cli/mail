@@ -24,7 +24,7 @@ function fakeEnv(
   return {
     DB: db,
     DOMAIN: 'lenscli.com',
-    ADMIN_KEY: '',
+    ADMIN_KEY: 'lma_admin',
     statements,
   } as unknown as Env & { statements: string[] };
 }
@@ -83,11 +83,26 @@ describe('temporary mailbox provisioning', () => {
       new Request('https://api.lenscli.com/api/v1/mail/provision', {
         method: 'POST',
         body: JSON.stringify({ name: 'contact' }),
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer lma_admin' },
       }),
       env,
     );
     expect(response.status).toBe(400);
+    expect(env.statements).toHaveLength(0);
+  });
+
+
+  it('requires an admin key for legacy direct provisioning', async () => {
+    const env = fakeEnv();
+    const response = await handleProvision(
+      new Request('https://api.lenscli.com/api/v1/mail/provision', {
+        method: 'POST',
+        body: JSON.stringify({ name: 'contact' }),
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      env,
+    );
+    expect(response.status).toBe(403);
     expect(env.statements).toHaveLength(0);
   });
 
@@ -97,7 +112,7 @@ describe('temporary mailbox provisioning', () => {
       new Request('https://api.lenscli.com/api/v1/mail/provision', {
         method: 'POST',
         body: JSON.stringify({ name: 'checkout-agent', displayName: 'Checkout Agent' }),
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer lma_admin' },
       }),
       env,
     );
@@ -113,7 +128,7 @@ describe('temporary mailbox provisioning', () => {
       new Request('https://api.lenscli.com/api/v1/mail/provision', {
         method: 'POST',
         body: JSON.stringify({ name: 'checkout-agent', displayName: 'Checkout\r\nBcc: attacker@example.com' }),
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer lma_admin' },
       }),
       env,
     );

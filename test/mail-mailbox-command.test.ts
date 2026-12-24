@@ -91,7 +91,8 @@ describe("mail mailbox command module", () => {
 
     await flushMicrotasks();
     expect(error).toHaveBeenCalledWith("No mail identity configured.");
-    expect(error).toHaveBeenCalledWith("Run: lens mail.setup --name <name>");
+    expect(error).toHaveBeenCalledWith("Run: lens-mail setup --name <name> --email <you@example.com>");
+    expect(error).toHaveBeenCalledWith("Then verify: lens-mail setup --verify <you@example.com> <code>");
     expect(exit).toHaveBeenCalledWith(2);
   });
 

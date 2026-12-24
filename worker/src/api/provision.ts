@@ -1,10 +1,18 @@
 import type { Env, AuthContext } from '../types';
-import { ok, validationError, rateLimited } from '../lib/response';
+import {
+  ok,
+  validationError,
+  rateLimited,
+  forbidden,
+  networkError,
+} from '../lib/response';
 import { generateApiKey, hashKey, keyPrefix } from '../lib/auth';
-import { checkProvisionRateLimit, checkTemporaryProvisionRateLimit } from '../lib/rate-limit';
+import { checkProvisionRateLimit, checkTemporaryProvisionRateLimit, checkWindow } from '../lib/rate-limit';
 import { ulid } from '../lib/ulid';
 import { generateVerifyCode } from '../lib/security-hooks';
 import { validateDisplayName } from '../lib/display-name';
+import { escapeHtml, oneLine, sendTransactionalEmail } from '../lib/transactional-email';
+import { normalizeRoomEmail } from './room-auth';
 import {
   MAX_ACTIVE_TEMP_MAILBOXES,
   TEMPORARY_MAILBOX_TYPE,
@@ -25,17 +33,28 @@ const NOUNS = [
 ];
 
 /**
- * POST /api/v1/mail/provision — Create new mailbox + API key
+ * POST /api/v1/mail/provision — Create new mailbox + API key (admin only)
  *
- * Security:
- * - Rate limited by IP: 3/hour, 10/day
- * - Admin key bypasses rate limits
- * - Enumeration prevention: "taken" and "invalid" return same error shape
+ * Public provisioning must verify an email address through
+ * /api/v1/mail/provision/request and /api/v1/mail/provision/verify first.
  */
+async function isAdminRequest(request: Request, env: Env): Promise<boolean> {
+  const authHeader = request.headers.get('Authorization');
+  return Boolean(
+    authHeader?.startsWith('Bearer lma_') &&
+    env.ADMIN_KEY &&
+    (await hashKey(authHeader.slice(7))) === (await hashKey(env.ADMIN_KEY))
+  );
+}
+
 export async function handleProvision(
   request: Request,
   env: Env
 ): Promise<Response> {
+  if (!(await isAdminRequest(request, env))) {
+    return forbidden('Admin access required');
+  }
+
   const body = await request.json<{ name?: string; displayName?: unknown }>().catch(() => ({}));
   let displayName: string | null;
   try {
@@ -67,17 +86,6 @@ export async function handleProvision(
     return validationError('Could not provision mailbox');
   }
 
-  // Rate limit by IP — unless admin key is provided
-  const authHeader = request.headers.get('Authorization');
-  const isAdmin = authHeader?.startsWith('Bearer lma_') && env.ADMIN_KEY &&
-    (await hashKey(authHeader.slice(7))) === (await hashKey(env.ADMIN_KEY));
-
-  if (!isAdmin) {
-    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-    const limited = await checkProvisionRateLimit(env, ip);
-    if (limited) return rateLimited(limited);
-  }
-
   // Create mailbox + key
   const mailboxId = ulid();
   const apiKey = generateApiKey();
@@ -95,6 +103,177 @@ export async function handleProvision(
   ]);
 
   return ok({ address, apiKey, mailboxId, ...(displayName ? { displayName } : {}) }, 201);
+}
+
+const PROVISION_OTP_TTL_MINUTES = 10;
+const PROVISION_OTP_MAX_ATTEMPTS = 5;
+
+function normalizeProvisionName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const name = value.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+  if (!name || name.length < 1 || name.length > 64 || isReservedMailboxName(name)) return null;
+  return name;
+}
+
+function sixDigitCode(): string {
+  const value = new Uint32Array(1);
+  crypto.getRandomValues(value);
+  return String(value[0] % 1_000_000).padStart(6, '0');
+}
+
+async function sendProvisionCodeEmail(
+  env: Env,
+  email: string,
+  address: string,
+  code: string
+): Promise<void> {
+  const safeAddress = oneLine(address).slice(0, 320);
+  const htmlAddress = escapeHtml(safeAddress);
+  await sendTransactionalEmail(env, {
+    to: email,
+    fromName: 'Lens Mail',
+    subject: 'Your Lens Mail verification code',
+    textbody: `Hey there,\n\nHere's your Lens Mail verification code to create ${safeAddress}: ${code}. It expires in ${PROVISION_OTP_TTL_MINUTES} minutes.\n\nIf you didn't request this, ignore this email.\n\n— Lens Mail`,
+    htmlbody: `<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;line-height:1.7;color:#111111;"><p style="margin:0 0 16px;">Hey there,</p><p style="margin:0 0 16px;">Here's your Lens Mail verification code to create <strong>${htmlAddress}</strong>: <strong style="font-size:24px;letter-spacing:2px;">${code}</strong>. It expires in ${PROVISION_OTP_TTL_MINUTES} minutes.</p><p style="margin:0 0 16px;">If you didn't request this, ignore this email.</p><p style="margin:0;">— Lens Mail</p></div>`,
+  });
+}
+
+/** POST /api/v1/mail/provision/request — Email a code before creating a mailbox */
+export async function handleProvisionRequest(request: Request, env: Env): Promise<Response> {
+  const body = await request.json<{
+    name?: unknown;
+    displayName?: unknown;
+    email?: unknown;
+  }>().catch(() => null);
+
+  let displayName: string | null;
+  try {
+    displayName = validateDisplayName(body?.displayName);
+  } catch (error) {
+    return validationError(error instanceof Error ? error.message : 'Invalid display name');
+  }
+
+  const name = normalizeProvisionName(body?.name);
+  if (!name) return validationError('Could not provision mailbox');
+  const email = normalizeRoomEmail(body?.email);
+  if (!email) return validationError('Valid email required');
+
+  const address = `${name}@${env.DOMAIN}`;
+  const existing = await env.DB.prepare(
+    'SELECT id FROM mailboxes WHERE address = ?'
+  ).bind(address).first();
+  if (existing) return validationError('Could not provision mailbox');
+
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const ipLimited = await checkProvisionRateLimit(env, ip);
+  if (ipLimited) return rateLimited(ipLimited);
+
+  const emailHourly = await checkWindow(env, `provision-otp:email:${email}:hourly`, 3, 3600);
+  if (emailHourly) return rateLimited(emailHourly);
+  const emailDaily = await checkWindow(env, `provision-otp:email:${email}:daily`, 5, 86400);
+  if (emailDaily) return rateLimited(emailDaily);
+
+  const code = sixDigitCode();
+  await env.DB.prepare('DELETE FROM mail_provision_codes WHERE email = ?').bind(email).run();
+  await env.DB.prepare(
+    `INSERT INTO mail_provision_codes (id, email, name, display_name, code_hash, attempts, expires_at)
+     VALUES (?, ?, ?, ?, ?, 0, datetime('now', '+${PROVISION_OTP_TTL_MINUTES} minutes'))`
+  ).bind(ulid(), email, name, displayName, await hashKey(code)).run();
+
+  try {
+    await sendProvisionCodeEmail(env, email, address, code);
+  } catch (error) {
+    await env.DB.prepare('DELETE FROM mail_provision_codes WHERE email = ?').bind(email).run();
+    console.error('Failed to send mailbox provisioning code:', error);
+    return networkError('Could not send verification code');
+  }
+
+  return ok({ sent: true, email, address });
+}
+
+/** POST /api/v1/mail/provision/verify — Verify the email code and create the mailbox */
+export async function handleProvisionVerify(request: Request, env: Env): Promise<Response> {
+  const body = await request.json<{ email?: unknown; code?: unknown }>().catch(() => null);
+  const email = normalizeRoomEmail(body?.email);
+  const code = typeof body?.code === 'string' || typeof body?.code === 'number'
+    ? String(body.code).trim()
+    : '';
+  if (!email || !/^\d{6}$/.test(code)) {
+    return validationError('Valid email and 6-digit code required');
+  }
+
+  const row = await env.DB.prepare(
+    `SELECT id, name, display_name, code_hash, attempts, expires_at,
+       CASE WHEN julianday(expires_at) > julianday('now') THEN 1 ELSE 0 END AS valid
+     FROM mail_provision_codes WHERE email = ? ORDER BY created_at DESC LIMIT 1`
+  ).bind(email).first<{
+    id: string;
+    name: string;
+    display_name: string | null;
+    code_hash: string;
+    attempts: number;
+    expires_at: string;
+    valid: number;
+  }>();
+
+  if (!row || !row.valid) return validationError('Invalid or expired code');
+  if (row.attempts >= PROVISION_OTP_MAX_ATTEMPTS) {
+    await env.DB.prepare('DELETE FROM mail_provision_codes WHERE email = ?').bind(email).run();
+    return validationError('Too many attempts. Request a new code.');
+  }
+  if (await hashKey(code) !== row.code_hash) {
+    await env.DB.prepare('UPDATE mail_provision_codes SET attempts = attempts + 1 WHERE id = ?')
+      .bind(row.id).run();
+    return validationError('Invalid or expired code');
+  }
+
+  const name = normalizeProvisionName(row.name);
+  if (!name) {
+    await env.DB.prepare('DELETE FROM mail_provision_codes WHERE id = ?').bind(row.id).run();
+    return validationError('Could not provision mailbox');
+  }
+  const address = `${name}@${env.DOMAIN}`;
+
+  const existing = await env.DB.prepare(
+    'SELECT id FROM mailboxes WHERE address = ?'
+  ).bind(address).first();
+  if (existing) {
+    await env.DB.prepare('DELETE FROM mail_provision_codes WHERE id = ?').bind(row.id).run();
+    return validationError('Could not provision mailbox');
+  }
+
+  const mailboxId = ulid();
+  const apiKey = generateApiKey();
+  const hash = await hashKey(apiKey);
+  const prefix = keyPrefix(apiKey);
+  const keyId = ulid();
+  const displayName = row.display_name || null;
+
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO mailboxes (id, address, display_name, domain, verified_email)
+         VALUES (?, ?, ?, ?, ?)`
+      ).bind(mailboxId, address, displayName, env.DOMAIN, email),
+      env.DB.prepare(
+        `INSERT INTO api_keys (id, mailbox_id, key_hash, key_prefix) VALUES (?, ?, ?, ?)`
+      ).bind(keyId, mailboxId, hash, prefix),
+      env.DB.prepare('DELETE FROM mail_provision_codes WHERE id = ?').bind(row.id),
+    ]);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('UNIQUE')) {
+      return validationError('Could not provision mailbox');
+    }
+    throw error;
+  }
+
+  return ok({
+    address,
+    apiKey,
+    mailboxId,
+    verifiedEmail: email,
+    ...(displayName ? { displayName } : {}),
+  }, 201);
 }
 
 /**

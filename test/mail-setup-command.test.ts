@@ -74,21 +74,29 @@ describe("mail setup command module", () => {
     expect(error).toHaveBeenCalledWith("Error: Name is required");
   });
 
-  it("does not force a success exit for wrapped non-interactive setup", async () => {
+  it("does not force a success exit for wrapped setup verification", async () => {
     const exit = vi.fn();
     const log = vi.fn();
     const saveMailConfig = vi.fn();
     const saveMailProfile = vi.fn();
+    const mailRequest = vi.fn().mockResolvedValue({
+      status: 201,
+      data: {
+        data: {
+          address: "godel@lenscli.com",
+          apiKey: "key",
+          mailboxId: "mbx-1",
+          displayName: "Checkout Agent",
+        },
+      },
+    });
 
     setupCommands.runMailSetupCommand({
       command: "mail.setup",
-      args: ["--name", "godel"],
-      parseMailFlags: () => ({ flags: { name: "godel" } }),
+      args: ["--verify", "owner@example.com", "123456"],
+      parseMailFlags: () => ({ flags: { verify: "owner@example.com" }, positional: ["123456"] }),
       getMailBaseUrl: () => "https://lenscli.com",
-      mailRequest: vi.fn().mockResolvedValue({
-        status: 201,
-        data: { address: "godel@lenscli.com", apiKey: "key", mailboxId: "mbx-1" },
-      }),
+      mailRequest,
       saveMailConfig,
       saveMailProfile,
       mailConfigPath: "/tmp/mail.json",
@@ -98,20 +106,91 @@ describe("mail setup command module", () => {
     });
 
     await flushMicrotasks();
-    expect(saveMailConfig).toHaveBeenCalled();
+    expect(mailRequest).toHaveBeenCalledWith("POST", "/api/v1/mail/provision/verify", {
+      email: "owner@example.com",
+      code: "123456",
+    });
+    expect(saveMailConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: "godel@lenscli.com",
+        apiKey: "key",
+        displayName: "Checkout Agent",
+      }),
+      expect.anything(),
+    );
     expect(saveMailProfile).toHaveBeenCalledWith(
       "godel",
-      expect.objectContaining({ address: "godel@lenscli.com", apiKey: "key" }),
+      expect.objectContaining({ address: "godel@lenscli.com", apiKey: "key", displayName: "Checkout Agent" }),
       expect.anything(),
     );
     expect(log).toHaveBeenCalledWith(
       JSON.stringify(
-        { address: "godel@lenscli.com", mailboxId: "mbx-1", configPath: "/tmp/mail.json" },
+        {
+          address: "godel@lenscli.com",
+          mailboxId: "mbx-1",
+          displayName: "Checkout Agent",
+          configPath: "/tmp/mail.json",
+        },
         null,
         2,
       ),
     );
     expect(exit).not.toHaveBeenCalled();
+  });
+
+  it("requests a verification code and prints the verify step without saving credentials", async () => {
+    const mailRequest = vi.fn().mockResolvedValue({
+      status: 200,
+      data: { data: { sent: true, email: "owner@example.com", address: "godel@lenscli.com" } },
+    });
+    const log = vi.fn();
+    const saveMailConfig = vi.fn();
+    const saveMailProfile = vi.fn();
+
+    await setupCommands.executeMailSetupCommand({
+      command: "mail.setup",
+      args: ["--name", "godel", "--email", "owner@example.com"],
+      parseMailFlags: () => ({ flags: { name: "godel", email: "owner@example.com" } }),
+      getMailBaseUrl: () => "https://api.lenscli.com",
+      mailRequest,
+      saveMailConfig,
+      saveMailProfile,
+      mailConfigPath: "/tmp/mail.json",
+      mailProfilesDir: "/tmp/mail-profiles",
+      consoleRef: { log, error: vi.fn() },
+      processRef: { exit: vi.fn(), stderr: { write: vi.fn() } },
+    });
+
+    expect(mailRequest).toHaveBeenCalledWith("POST", "/api/v1/mail/provision/request", {
+      name: "godel",
+      email: "owner@example.com",
+    });
+    expect(saveMailConfig).not.toHaveBeenCalled();
+    expect(saveMailProfile).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({
+        ok: true,
+        sent: true,
+        email: "owner@example.com",
+        address: "godel@lenscli.com",
+        next: "lens-mail setup --verify owner@example.com <code>",
+      }, null, 2),
+    );
+  });
+
+  it("requires an email before requesting a verification code", async () => {
+    const error = vi.fn();
+
+    await expect(setupCommands.executeMailSetupCommand({
+      command: "mail.setup",
+      args: ["--name", "godel"],
+      parseMailFlags: () => ({ flags: { name: "godel" } }),
+      consoleRef: { log: vi.fn(), error },
+      processRef: { exit: vi.fn(), stderr: { write: vi.fn() } },
+    })).rejects.toMatchObject({ code: 5 });
+
+    expect(error).toHaveBeenCalledWith("Error: A valid email is required to verify the mailbox");
+    expect(error).toHaveBeenCalledWith("Usage: lens-mail setup --name <name> --email <you@example.com>");
   });
 
   it("does not fabricate a hosted address in the self-hosted confirmation prompt", async () => {
@@ -120,7 +199,9 @@ describe("mail setup command module", () => {
     const prompt = vi.fn(async (question) => {
       prompts.push(question);
       promptCount += 1;
-      return promptCount === 1 ? "self-hosted-agent" : "yes";
+      if (promptCount === 1) return "self-hosted-agent";
+      if (promptCount === 2) return "owner@example.test";
+      return "yes";
     });
 
     await setupCommands.executeMailSetupCommand({
@@ -130,8 +211,8 @@ describe("mail setup command module", () => {
       prompt,
       getMailBaseUrl: () => "https://mail.example.test",
       mailRequest: vi.fn().mockResolvedValue({
-        status: 201,
-        data: { address: "self-hosted-agent@example.test", apiKey: "key", mailboxId: "mbx-1" },
+        status: 200,
+        data: { data: { sent: true, email: "owner@example.test", address: "self-hosted-agent@example.test" } },
       }),
       saveMailConfig: vi.fn(),
       saveMailProfile: vi.fn(),
@@ -139,21 +220,24 @@ describe("mail setup command module", () => {
       processRef: { exit: vi.fn(), stderr: { write: vi.fn() } },
     });
 
-    expect(prompts[1]).toBe('Provision mailbox "self-hosted-agent"? (y/N): ');
+    expect(prompts[1]).toBe("Email for verification: ");
+    expect(prompts[2]).toBe('Provision mailbox "self-hosted-agent"? (y/N): ');
   });
 
-  it("forwards and persists the optional display name without changing the address", async () => {
+  it("forwards the optional display name with the email verification request", async () => {
     const mailRequest = vi.fn().mockResolvedValue({
-      status: 201,
-      data: { address: "checkout-agent@lenscli.com", apiKey: "key", mailboxId: "mbx-1", displayName: "Checkout Agent" },
+      status: 200,
+      data: { data: { sent: true, email: "owner@example.com", address: "checkout-agent@lenscli.com" } },
     });
     const saveMailConfig = vi.fn();
     const saveMailProfile = vi.fn();
 
-    setupCommands.runMailSetupCommand({
+    await setupCommands.executeMailSetupCommand({
       command: "mail.setup",
-      args: ["--name", "checkout-agent", "--display", "Checkout Agent"],
-      parseMailFlags: () => ({ flags: { name: "checkout-agent", display: "Checkout Agent" } }),
+      args: ["--name", "checkout-agent", "--display", "Checkout Agent", "--email", "owner@example.com"],
+      parseMailFlags: () => ({
+        flags: { name: "checkout-agent", display: "Checkout Agent", email: "owner@example.com" },
+      }),
       getMailBaseUrl: () => "https://api.lenscli.com",
       mailRequest,
       saveMailConfig,
@@ -164,15 +248,13 @@ describe("mail setup command module", () => {
       processRef: { exit: vi.fn(), stderr: { write: vi.fn() } },
     });
 
-    await flushMicrotasks();
-    expect(mailRequest).toHaveBeenCalledWith("POST", "/api/v1/mail/provision", {
+    expect(mailRequest).toHaveBeenCalledWith("POST", "/api/v1/mail/provision/request", {
       name: "checkout-agent",
+      email: "owner@example.com",
       displayName: "Checkout Agent",
     });
-    expect(saveMailConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ address: "checkout-agent@lenscli.com", displayName: "Checkout Agent" }),
-      expect.anything(),
-    );
+    expect(saveMailConfig).not.toHaveBeenCalled();
+    expect(saveMailProfile).not.toHaveBeenCalled();
   });
 
   it("rejects display names for temporary mailboxes", async () => {

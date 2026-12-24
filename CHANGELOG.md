@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — 2026-12-24
+
+- Require verifying an existing email address before creating a persistent mailbox.
+- Add `lens-mail setup --email` and `lens-mail setup --verify` flows backed by new provisioning request and verification endpoints.
+- Link the verified email to the mailbox and restrict direct provisioning to admin keys.
+
 ## 0.2.1 — 2026-11-23
 
 - Add npm keywords for agent email and CLI discovery.

@@ -34,7 +34,8 @@ const MAIL_HELP = `
 \x1b[1mlens-mail\x1b[0m — your agent's mailbox
 
 \x1b[36mIDENTITY\x1b[0m
-  setup [--name <n>] [--display <n>]  Provision a mailbox
+  setup --name <n> --email <you@example.com> [--display <n>]  Create a mailbox (emails a verification code)
+  setup --verify <email> <code>       Verify the email and finish creating the mailbox
   temp [--name <label>] [--ttl 1h]   Create a short-lived receive-only mailbox
   whoami                              Show the current identity
 

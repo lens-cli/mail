@@ -45,7 +45,8 @@ function requireIdentity(flags, deps) {
   const identity = deps.resolveMailIdentity(flags);
   if (!identity) {
     deps.consoleRef.error("No mail identity configured.");
-    deps.consoleRef.error("Run: lens mail.setup --name <name>");
+    deps.consoleRef.error("Run: lens-mail setup --name <name> --email <you@example.com>");
+    deps.consoleRef.error("Then verify: lens-mail setup --verify <you@example.com> <code>");
     throw new MailSecurityExit(2);
   }
   return identity;

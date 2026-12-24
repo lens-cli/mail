@@ -74,14 +74,147 @@ function buildDependencies(overrides = {}) {
   };
 }
 
+function normalizeProvisionEmail(value) {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  return email;
+}
+
+function saveProvisionedMailbox(deps, payload) {
+  const { address, apiKey, mailboxId } = payload || {};
+  if (typeof address !== "string" || typeof apiKey !== "string" || !address || !apiKey) {
+    deps.consoleRef.error("Error: provisioning response did not include mailbox credentials");
+    throw new MailSetupExit(3);
+  }
+  const savedDisplayName = payload.displayName;
+  const profileName = address.split("@")[0];
+  const config = {
+    address,
+    apiKey,
+    baseUrl: deps.getMailBaseUrl(),
+    ...(savedDisplayName ? { displayName: savedDisplayName } : {}),
+  };
+  deps.saveMailConfig(config, deps);
+  deps.saveMailProfile(profileName, config, deps);
+
+  deps.consoleRef.log(JSON.stringify({
+    address,
+    mailboxId,
+    ...(savedDisplayName ? { displayName: savedDisplayName } : {}),
+    configPath: deps.mailConfigPath,
+  }, null, 2));
+  deps.processRef.stderr.write(`\nStored credentials at ${deps.mailConfigPath} (mode 0600)\n`);
+  deps.processRef.stderr.write(`Profile saved at ${deps.mailProfilesDir}/${profileName}.json\n`);
+}
+
+async function requestMailboxProvision(name, email, displayName, flags, deps) {
+  deps.processRef.stderr.write(`Sending verification code to ${email}...`);
+  try {
+    const response = await deps.mailRequest("POST", "/api/v1/mail/provision/request", {
+      name,
+      email,
+      ...(displayName ? { displayName } : {}),
+    });
+
+    if (response.status === 200 || response.status === 201) {
+      deps.processRef.stderr.write(" done\n\n");
+      const payload = response.data?.data || response.data || {};
+      const sentEmail = normalizeProvisionEmail(payload.email) || email;
+      const next = `lens-mail setup --verify ${sentEmail} <code>`;
+      if (flags.pretty) {
+        deps.processRef.stderr.write(`Verification code sent to ${sentEmail}. Run: ${next}\n`);
+      } else {
+        deps.consoleRef.log(JSON.stringify({
+          ok: true,
+          sent: true,
+          email: sentEmail,
+          ...(payload.address ? { address: payload.address } : {}),
+          ...(displayName ? { displayName } : {}),
+          next,
+        }, null, 2));
+      }
+      return;
+    }
+
+    deps.processRef.stderr.write(" failed\n");
+    if (response.status === 429) {
+      const retryAfter = response.data?.retryAfter || "unknown";
+      deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+      throw new MailSetupExit(4);
+    }
+    if (response.status === 400 || response.status === 422) {
+      deps.consoleRef.error(`Error: ${response.data?.error || "Could not provision mailbox"}`);
+      throw new MailSetupExit(5);
+    }
+    deps.consoleRef.error(`Error: HTTP ${response.status} — ${response.data?.error || "Unknown error"}`);
+    throw new MailSetupExit(3);
+  } catch (error) {
+    if (error instanceof MailSetupExit) throw error;
+    deps.processRef.stderr.write(" failed\n");
+    deps.consoleRef.error(`Network error: ${error.message}`);
+    throw new MailSetupExit(3);
+  }
+}
+
+async function verifyMailboxProvision(email, code, deps) {
+  try {
+    const response = await deps.mailRequest("POST", "/api/v1/mail/provision/verify", { email, code });
+    if (response.status === 200 || response.status === 201) {
+      const payload = response.data?.data || response.data;
+      saveProvisionedMailbox(deps, payload);
+      return;
+    }
+
+    if (response.status === 429) {
+      const retryAfter = response.data?.retryAfter || "unknown";
+      deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+      throw new MailSetupExit(4);
+    }
+    if (response.status === 400 || response.status === 422) {
+      const message = response.data?.error || "Could not provision mailbox";
+      deps.consoleRef.error(`Error: ${message}`);
+      if (/invalid or expired code|too many attempts/i.test(message)) {
+        deps.consoleRef.error(`Request a new code: lens-mail setup --name <name> --email ${email}`);
+      }
+      throw new MailSetupExit(5);
+    }
+    deps.consoleRef.error(`Error: HTTP ${response.status} — ${response.data?.error || "Unknown error"}`);
+    throw new MailSetupExit(3);
+  } catch (error) {
+    if (error instanceof MailSetupExit) throw error;
+    deps.consoleRef.error(`Network error: ${error.message}`);
+    throw new MailSetupExit(3);
+  }
+}
+
 async function executeMailSetupCommand({ command, args, ...overrides }) {
   if (command === "mail.temp") return executeTemporaryMailboxCommand({ command, args, ...overrides });
   if (command !== "mail.setup") return false;
 
   const deps = buildDependencies(overrides);
   const prompt = deps.prompt || ((question) => defaultPrompt(question, deps));
-  const { flags } = deps.parseMailFlags(args);
-  let name = flags.name;
+  const { flags, positional } = deps.parseMailFlags(args);
+
+  if (flags.verify !== undefined) {
+    const email = normalizeProvisionEmail(typeof flags.verify === "string" ? flags.verify : "");
+    const positionalCode = typeof positional[0] === "string" ? positional[0].trim() : "";
+    const code = positionalCode || (typeof flags.code === "string" ? flags.code.trim() : "");
+    if (!email || !code) {
+      deps.consoleRef.error("Usage: lens-mail setup --verify <email> <code>");
+      throw new MailSetupExit(5);
+    }
+    if (!/^\d{6}$/.test(code)) {
+      deps.consoleRef.error("Error: Code must be 6 digits.");
+      deps.consoleRef.error(`Request a new code: lens-mail setup --name <name> --email ${email}`);
+      throw new MailSetupExit(5);
+    }
+    await verifyMailboxProvision(email, code, deps);
+    return true;
+  }
+
+  const interactive = !flags.name;
+  let name = typeof flags.name === "string" ? flags.name : "";
   let displayName;
   try {
     displayName = parseDisplayName(flags.display);
@@ -105,6 +238,17 @@ async function executeMailSetupCommand({ command, args, ...overrides }) {
     throw new MailSetupExit(5);
   }
 
+  let rawEmail = flags.email;
+  if (rawEmail === undefined && interactive) {
+    rawEmail = await prompt("Email for verification: ");
+  }
+  const email = normalizeProvisionEmail(rawEmail);
+  if (!email) {
+    deps.consoleRef.error("Error: A valid email is required to verify the mailbox");
+    deps.consoleRef.error("Usage: lens-mail setup --name <name> --email <you@example.com>");
+    throw new MailSetupExit(5);
+  }
+
   const expectedAddress = hostedMailboxAddress(name, deps.getMailBaseUrl());
 
   if (!flags.name) {
@@ -119,48 +263,8 @@ async function executeMailSetupCommand({ command, args, ...overrides }) {
     }
   }
 
-  deps.processRef.stderr.write(`Provisioning ${name}...`);
-  try {
-    const response = await deps.mailRequest("POST", "/api/v1/mail/provision", { name, ...(displayName ? { displayName } : {}) });
-
-    if (response.status === 201 || response.status === 200) {
-      const payload = response.data?.data || response.data;
-      const { address, apiKey, mailboxId } = payload;
-      deps.processRef.stderr.write(" done\n\n");
-
-      const savedDisplayName = payload.displayName || displayName;
-      const config = { address, apiKey, baseUrl: deps.getMailBaseUrl(), ...(savedDisplayName ? { displayName: savedDisplayName } : {}) };
-      deps.saveMailConfig(config, deps);
-      deps.saveMailProfile(name, config, deps);
-
-      deps.consoleRef.log(JSON.stringify({ address, mailboxId, ...(savedDisplayName ? { displayName: savedDisplayName } : {}), configPath: deps.mailConfigPath }, null, 2));
-      deps.processRef.stderr.write(`\nStored credentials at ${deps.mailConfigPath} (mode 0600)\n`);
-      deps.processRef.stderr.write(`Profile saved at ${deps.mailProfilesDir}/${name}.json\n`);
-      return true;
-    }
-
-    if (response.status === 429) {
-      deps.processRef.stderr.write(" rate limited\n");
-      const retryAfter = response.data.retryAfter || "unknown";
-      deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
-      throw new MailSetupExit(4);
-    }
-
-    if (response.status === 400 || response.status === 422) {
-      deps.processRef.stderr.write(" failed\n");
-      deps.consoleRef.error(`Error: ${response.data.error || "Could not provision mailbox"}`);
-      throw new MailSetupExit(5);
-    }
-
-    deps.processRef.stderr.write(" failed\n");
-    deps.consoleRef.error(`Error: HTTP ${response.status} — ${response.data.error || "Unknown error"}`);
-    throw new MailSetupExit(3);
-  } catch (error) {
-    if (error instanceof MailSetupExit) throw error;
-    deps.processRef.stderr.write(" failed\n");
-    deps.consoleRef.error(`Network error: ${error.message}`);
-    throw new MailSetupExit(3);
-  }
+  await requestMailboxProvision(name, email, displayName, flags, deps);
+  return true;
 }
 
 async function executeTemporaryMailboxCommand({ command, args, ...overrides }) {

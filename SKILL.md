@@ -20,13 +20,14 @@ Check for an existing identity first:
 lens-mail whoami
 ```
 
-If none is configured, create a persistent mailbox:
+If none is configured, start creating a persistent mailbox:
 
 ```bash
-lens-mail setup --name checkout-agent --display "Checkout Agent"
+lens-mail setup --name checkout-agent --email you@example.com --display "Checkout Agent"
+lens-mail setup --verify you@example.com 123456
 ```
 
-`--name` becomes the address prefix. `--display` sets the friendly sender name for outbound mail; it doesn’t change or verify the address. Hosted addresses use `@lenscli.com`. Setup saves the current identity to `~/.lens/mail.json` and creates a named profile in `~/.lens/mail-profiles/`. The credentials are stored with mode `0600`.
+Creates require verifying an existing email address. The first command emails a 6-digit code to `you@example.com` and prints the `--verify` command. The code expires after 10 minutes; the mailbox and API key are only created after verification succeeds. `--name` becomes the address prefix. `--display` sets the friendly sender name for outbound mail; it doesn’t change or verify the address. Hosted addresses use `@lenscli.com`. After verification, setup saves the current identity to `~/.lens/mail.json` and creates a named profile in `~/.lens/mail-profiles/`. The credentials are stored with mode `0600`.
 
 Use a named profile when an agent has more than one mailbox:
 
@@ -156,7 +157,7 @@ The CLI and Worker are separate: installing the npm package gives you the CLI, w
 
 ## Troubleshooting
 
-- **No identity configured:** run `lens-mail setup` for a persistent mailbox or `lens-mail temp` for a temporary one.
+- **No identity configured:** run `lens-mail setup --name <name> --email <you@example.com>` and verify the emailed code with `lens-mail setup --verify <you@example.com> <code>`, or create a temporary mailbox with `lens-mail temp`.
 - **Wrong mailbox selected:** run `lens-mail whoami`, then use `--as PROFILE` to select the intended saved identity.
 - **Temporary mailbox expired:** create another one; expired temporary credentials can’t be reused.
 - **Rate limited:** wait for the retry interval reported by the CLI, then retry.

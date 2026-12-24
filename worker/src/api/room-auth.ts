@@ -3,6 +3,11 @@ import { generateApiKey, hashKey, keyPrefix } from '../lib/auth';
 import { checkWindow } from '../lib/rate-limit';
 import { ulid } from '../lib/ulid';
 import { networkError, ok, rateLimited, validationError } from '../lib/response';
+import {
+  escapeHtml,
+  oneLine,
+  sendTransactionalEmail,
+} from '../lib/transactional-email';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OTP_TTL_MINUTES = 10;
@@ -45,48 +50,10 @@ export async function ensureRoomIdentity(
   return { id, address: email, mailboxType: 'external' };
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function oneLine(value: string): string {
-  return value.replace(/[\r\n]+/g, ' ').trim();
-}
-
-async function sendTransactionalEmail(
-  env: Env,
-  message: { to: string; subject: string; textbody: string; htmlbody: string }
-): Promise<void> {
-  if (!env.ZEPTOMAIL_TOKEN) throw new Error('Email provider not configured');
-  const response = await fetch('https://api.zeptomail.eu/v1.1/email', {
-    method: 'POST',
-    headers: {
-      'Accept': 'application/json',
-      'Content-Type': 'application/json',
-      'Authorization': `Zoho-enczapikey ${env.ZEPTOMAIL_TOKEN}`,
-    },
-    body: JSON.stringify({
-      from: { address: `no-reply@${env.SEND_DOMAIN || 'lenscli.com'}`, name: 'Lens Room' },
-      to: [{ email_address: { address: message.to } }],
-      subject: message.subject,
-      textbody: message.textbody,
-      htmlbody: message.htmlbody,
-    }),
-  });
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`ZeptoMail error ${response.status}: ${body}`);
-  }
-}
-
 async function sendOtpEmail(env: Env, email: string, code: string): Promise<void> {
   await sendTransactionalEmail(env, {
     to: email,
+    fromName: 'Lens Room',
     subject: 'Your Lens Room verification code',
     textbody: `Hey there,\n\nHere's your Lens Room verification code: ${code}. It expires in ${OTP_TTL_MINUTES} minutes.\n\nIf you didn't request this, ignore this email.\n\n— Lens Room`,
     htmlbody: `<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;line-height:1.7;color:#111111;"><p style="margin:0 0 16px;">Hey there,</p><p style="margin:0 0 16px;">Here's your Lens Room verification code: <strong style="font-size:24px;letter-spacing:2px;">${code}</strong>. It expires in ${OTP_TTL_MINUTES} minutes.</p><p style="margin:0 0 16px;">If you didn't request this, ignore this email.</p><p style="margin:0;">— Lens Room</p></div>`,
@@ -131,6 +98,7 @@ export async function sendInviteEmail(
 
   await sendTransactionalEmail(env, {
     to,
+    fromName: 'Lens Room',
     subject: `You've been invited to "${room}" on Lens Room`,
     textbody,
     htmlbody,
