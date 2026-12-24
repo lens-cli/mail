@@ -6,6 +6,7 @@ import { handleGetMessages, handleGetMessage, handleDeleteMessage, handleSearchM
 import { handleSend, handleReply, handleForward } from './send';
 import { handleGetStats } from './stats';
 import { handleRoomRoutes } from './rooms';
+import { handleRoomOtpRequest, handleRoomOtpVerify } from './room-auth';
 import { handleDraftRoutes } from './drafts';
 import { handleTagRoutes, handleListTags } from './tags';
 import { handleFilterRoutes } from './filters';
@@ -35,12 +36,23 @@ export async function handleApi(
     return handleTemporaryProvision(request, env);
   }
 
+  // Room email OTP login — no auth needed
+  if (path === '/api/v1/mail/rooms/auth/request' && method === 'POST') {
+    return handleRoomOtpRequest(request, env);
+  }
+  if (path === '/api/v1/mail/rooms/auth/verify' && method === 'POST') {
+    return handleRoomOtpVerify(request, env);
+  }
+
   // Everything else requires auth
   const auth = await authenticate(request, env);
   if (!auth) return authError();
 
   if (auth.mailboxType === 'temporary' && !temporaryRouteAllowed(path, method)) {
     return forbidden('This operation is not available for temporary mailboxes');
+  }
+  if (auth.mailboxType === 'external' && !path.startsWith('/api/v1/mail/rooms')) {
+    return forbidden('This identity can only access rooms');
   }
 
   // --- Authenticated routes ---

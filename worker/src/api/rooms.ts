@@ -1,8 +1,10 @@
 import type { Env, AuthContext, Room, RoomMessage } from '../types';
-import { ok, notFound, validationError } from '../lib/response';
+import { ok, notFound, validationError, forbidden } from '../lib/response';
 import { ulid } from '../lib/ulid';
 import { scanForInjection } from '../lib/security-hooks';
 import { isBlocked } from './blocklist';
+import { checkWindow } from '../lib/rate-limit';
+import { ensureRoomIdentity, normalizeRoomEmail, sendInviteEmail } from './room-auth';
 
 const VALID_MESSAGE_TYPES = ['text', 'status', 'request', 'ack', 'data'];
 
@@ -53,7 +55,12 @@ export async function handleRoomRoutes(
 
   // POST /rooms/:name/leave — Leave room
   if (subpath === '/leave' && method === 'POST') {
-    return leaveRoom(roomName, env, auth);
+    return leaveRoom(roomName, request, env, auth);
+  }
+
+  // POST /rooms/:name/remove — Owner removes a member or pending invite
+  if (subpath === '/remove' && method === 'POST') {
+    return removeFromRoom(roomName, request, env, auth);
   }
 
   // GET /rooms/:name/members — List members
@@ -128,19 +135,26 @@ async function inviteToRoom(
 
   const body = await request.json<{ address: string }>().catch(() => null);
   if (!body?.address) return validationError('Missing address');
+  const address = normalizeRoomEmail(body.address);
+  if (!address) return validationError('Valid email address required');
 
-  const invitee = await env.DB.prepare(
-    'SELECT id FROM mailboxes WHERE address = ? AND status = ?'
-  ).bind(body.address, 'active').first<{ id: string }>();
+  const invitee = await ensureRoomIdentity(env, address);
+  if (!invitee) return validationError('Address unavailable');
 
-  if (!invitee) return validationError('Address not found');
-
-  // Check if they were previously a member (could have left)
   const existing = await getMembership(room.id, invitee.id, env);
+  if (existing && existing.status === 'active') {
+    return validationError('Already a member');
+  }
+
+  const priorMembership = await env.DB.prepare(
+    "SELECT 1 AS found FROM room_members WHERE mailbox_id = ? AND status IN ('active', 'left') LIMIT 1"
+  ).bind(invitee.id).first();
+  const priorRoomLogin = await env.DB.prepare(
+    "SELECT 1 AS found FROM api_keys WHERE mailbox_id = ? AND label = 'room-login' LIMIT 1"
+  ).bind(invitee.id).first();
+  const usedBefore = Boolean(priorMembership || priorRoomLogin);
+
   if (existing) {
-    if (existing.status === 'active') {
-      return validationError('Already a member');
-    }
     // Re-invite (left or previously invited)
     await env.DB.prepare(
       "UPDATE room_members SET status = 'invited', joined_at = datetime('now') WHERE room_id = ? AND mailbox_id = ?"
@@ -151,7 +165,39 @@ async function inviteToRoom(
     ).bind(room.id, invitee.id).run();
   }
 
-  return ok({ invited: body.address });
+  let emailSent = false;
+  let emailError: string | undefined;
+  if (!env.ZEPTOMAIL_TOKEN) {
+    emailError = 'email_not_configured';
+  } else {
+    const pairLimit = await checkWindow(env, `room-invite:${room.id}:${invitee.id}`, 1, 300);
+    const inviterLimit = pairLimit > 0
+      ? pairLimit
+      : await checkWindow(env, `room-invite-inviter:${auth.mailboxId}`, 30, 3600);
+    if (pairLimit > 0 || inviterLimit > 0) {
+      emailError = 'rate_limited';
+    } else {
+      try {
+        await sendInviteEmail(env, {
+          to: invitee.address,
+          inviter: auth.address,
+          room: room.name,
+          lensMail: invitee.mailboxType !== 'external',
+          usedBefore,
+        });
+        emailSent = true;
+      } catch (error) {
+        console.error('Failed to send room invite email:', error);
+        emailError = 'send_failed';
+      }
+    }
+  }
+
+  return ok({
+    invited: address,
+    email_sent: emailSent,
+    ...(emailError ? { email_error: emailError } : {}),
+  });
 }
 
 /** POST /api/v1/mail/rooms/:name/join — Accept invite / join room */
@@ -330,7 +376,85 @@ async function getRoomMembers(roomName: string, env: Env, auth: AuthContext): Pr
 }
 
 /** POST /api/v1/mail/rooms/:name/leave — Leave room */
-async function leaveRoom(roomName: string, env: Env, auth: AuthContext): Promise<Response> {
+type MembershipState = { role: string; status: string; last_read_seq: number };
+type TransferOutcome = {
+  result?: { left: string; room_deleted?: boolean; transferred_to?: string };
+  error?: Response;
+};
+
+function optionalTransfer(body: unknown): { value?: string; error?: Response } {
+  if (!body || typeof body !== 'object' || !('transfer_to' in body)) return {};
+  const value = (body as { transfer_to?: unknown }).transfer_to;
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'string' || !value.trim()) return { error: validationError('Invalid transfer_to') };
+  return { value: value.trim() };
+}
+
+async function leaveRoomMembership(
+  room: Room,
+  membership: MembershipState,
+  env: Env,
+  auth: AuthContext,
+  transferTo?: string,
+): Promise<TransferOutcome> {
+  if (transferTo && membership.role !== 'owner') {
+    return { error: validationError('Only the room owner can transfer ownership') };
+  }
+
+  if (membership.role === 'owner') {
+    if (transferTo) {
+      const target = await env.DB.prepare(
+        'SELECT id, address FROM mailboxes WHERE address = ? AND status = ?'
+      ).bind(transferTo, 'active').first<{ id: string; address: string }>();
+      if (!target) return { error: validationError('Transfer address not found') };
+      if (target.id === auth.mailboxId) {
+        return { error: validationError('Transfer target must be another member') };
+      }
+      const targetMembership = await getMembership(room.id, target.id, env);
+      if (!targetMembership || targetMembership.status !== 'active') {
+        return { error: validationError('Transfer target must be an active member of this room') };
+      }
+
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE room_members SET role = 'owner' WHERE room_id = ? AND mailbox_id = ?"
+        ).bind(room.id, target.id),
+        env.DB.prepare(
+          "UPDATE room_members SET status = 'left' WHERE room_id = ? AND mailbox_id = ?"
+        ).bind(room.id, auth.mailboxId),
+      ]);
+      return { result: { left: room.name, transferred_to: target.address } };
+    }
+
+    const nextMember = await env.DB.prepare(
+      "SELECT mailbox_id FROM room_members WHERE room_id = ? AND mailbox_id != ? AND status = 'active' ORDER BY joined_at ASC LIMIT 1"
+    ).bind(room.id, auth.mailboxId).first<{ mailbox_id: string }>();
+
+    if (nextMember) {
+      return { error: validationError('Specify transfer_to when other active members remain') };
+    }
+
+    // No active members left — delete the room
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM room_messages WHERE room_id = ?').bind(room.id),
+      env.DB.prepare('DELETE FROM room_members WHERE room_id = ?').bind(room.id),
+      env.DB.prepare('DELETE FROM rooms WHERE id = ?').bind(room.id),
+    ]);
+    return { result: { left: room.name, room_deleted: true } };
+  }
+
+  await env.DB.prepare(
+    "UPDATE room_members SET status = 'left' WHERE room_id = ? AND mailbox_id = ?"
+  ).bind(room.id, auth.mailboxId).run();
+  return { result: { left: room.name } };
+}
+
+async function leaveRoom(
+  roomName: string,
+  request: Request,
+  env: Env,
+  auth: AuthContext
+): Promise<Response> {
   const room = await getRoom(roomName, env);
   if (!room) return notFound('Room not found');
 
@@ -339,39 +463,68 @@ async function leaveRoom(roomName: string, env: Env, auth: AuthContext): Promise
     return validationError('Not an active member of this room');
   }
 
-  if (membership.role === 'owner') {
-    // Transfer ownership to next member, or delete room if no one left
-    const nextMember = await env.DB.prepare(
-      "SELECT mailbox_id FROM room_members WHERE room_id = ? AND mailbox_id != ? AND status = 'active' ORDER BY joined_at ASC LIMIT 1"
-    ).bind(room.id, auth.mailboxId).first<{ mailbox_id: string }>();
-
-    if (nextMember) {
-      await env.DB.batch([
-        env.DB.prepare(
-          "UPDATE room_members SET role = 'owner' WHERE room_id = ? AND mailbox_id = ?"
-        ).bind(room.id, nextMember.mailbox_id),
-        env.DB.prepare(
-          "UPDATE room_members SET status = 'left' WHERE room_id = ? AND mailbox_id = ?"
-        ).bind(room.id, auth.mailboxId),
-      ]);
-    } else {
-      // No active members left — delete the room
-      await env.DB.batch([
-        env.DB.prepare('DELETE FROM room_messages WHERE room_id = ?').bind(room.id),
-        env.DB.prepare('DELETE FROM room_members WHERE room_id = ?').bind(room.id),
-        env.DB.prepare('DELETE FROM rooms WHERE id = ?').bind(room.id),
-      ]);
-      return ok({ left: roomName, room_deleted: true });
-    }
-  } else {
-    await env.DB.prepare(
-      "UPDATE room_members SET status = 'left' WHERE room_id = ? AND mailbox_id = ?"
-    ).bind(room.id, auth.mailboxId).run();
-  }
-
-  return ok({ left: roomName });
+  const body = await request.json<{ transfer_to?: unknown }>().catch(() => null);
+  const transfer = optionalTransfer(body);
+  if (transfer.error) return transfer.error;
+  const outcome = await leaveRoomMembership(room, membership, env, auth, transfer.value);
+  if (outcome.error) return outcome.error;
+  return ok(outcome.result);
 }
 
+/** POST /api/v1/mail/rooms/:name/remove — Owner removes a member or pending invite */
+async function removeFromRoom(
+  roomName: string,
+  request: Request,
+  env: Env,
+  auth: AuthContext
+): Promise<Response> {
+  const room = await getRoom(roomName, env);
+  if (!room) return notFound('Room not found');
+
+  const membership = await getMembership(room.id, auth.mailboxId, env);
+  if (!membership || membership.status !== 'active') {
+    return validationError('Not an active member of this room');
+  }
+  if (membership.role !== 'owner') {
+    return forbidden('Only the room owner can remove members');
+  }
+
+  const body = await request.json<{ address?: unknown; transfer_to?: unknown }>().catch(() => null);
+  if (!body || typeof body.address !== 'string' || !body.address.trim()) {
+    return validationError('Missing address');
+  }
+  const address = body.address.trim();
+  const transfer = optionalTransfer(body);
+  if (transfer.error) return transfer.error;
+
+  const target = await env.DB.prepare(
+    'SELECT id FROM mailboxes WHERE address = ? AND status = ?'
+  ).bind(address, 'active').first<{ id: string }>();
+  if (!target) return validationError('Address not found');
+
+  if (target.id === auth.mailboxId) {
+    const outcome = await leaveRoomMembership(room, membership, env, auth, transfer.value);
+    if (outcome.error) return outcome.error;
+    return ok({ removed: address, ...outcome.result });
+  }
+  if (transfer.value) {
+    return validationError('transfer_to only applies when removing the owner');
+  }
+
+  const targetMembership = await getMembership(room.id, target.id, env);
+  if (!targetMembership || targetMembership.status === 'left') {
+    return validationError('Not a member of this room');
+  }
+  if (targetMembership.role === 'owner') {
+    return validationError('The room owner cannot be removed');
+  }
+
+  await env.DB.prepare(
+    "UPDATE room_members SET status = 'left' WHERE room_id = ? AND mailbox_id = ?"
+  ).bind(room.id, target.id).run();
+
+  return ok({ removed: address });
+}
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------

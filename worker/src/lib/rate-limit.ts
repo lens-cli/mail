@@ -32,7 +32,7 @@ export async function checkSendRateLimit(env: Env, mailboxId: string): Promise<n
  * Check and increment a rate limit window.
  * Returns 0 if allowed, or seconds until window reset.
  */
-async function checkWindow(
+export async function checkWindow(
   env: Env,
   key: string,
   maxCount: number,
