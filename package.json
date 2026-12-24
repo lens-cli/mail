@@ -37,6 +37,7 @@
   "main": "src/index.cjs",
   "files": [
     "src",
+    "SKILL.md",
     "README.md",
     "LICENSE"
   ],
