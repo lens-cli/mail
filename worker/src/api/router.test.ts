@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { handleApi } from './router';
 
-function tempAuthEnv() {
+function tempAuthEnv(adminKey = '') {
   const db = {
     prepare(sql: string) {
       return {
@@ -16,7 +16,7 @@ function tempAuthEnv() {
       };
     },
   };
-  return { DB: db, ADMIN_KEY: '', DOMAIN: 'lenscli.com' } as never;
+  return { DB: db, ADMIN_KEY: adminKey, DOMAIN: 'lenscli.com' } as never;
 }
 
 describe('temporary mailbox API policy', () => {
@@ -66,5 +66,20 @@ describe('temporary mailbox API policy', () => {
       {} as ExecutionContext,
     );
     expect(response.status).toBe(403);
+  });
+});
+
+describe('legacy provisioning route', () => {
+  it('is not served, even with the admin key', async () => {
+    const response = await handleApi(
+      new Request('https://api.lenscli.com/api/v1/mail/provision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer lma_admin' },
+        body: JSON.stringify({ name: 'agent' }),
+      }),
+      tempAuthEnv('lma_admin'),
+      {} as ExecutionContext,
+    );
+    expect(response.status).toBe(404);
   });
 });

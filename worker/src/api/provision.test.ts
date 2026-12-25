@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { handleProvision, handleTemporaryProvision } from './provision';
+import { handleTemporaryProvision } from './provision';
 import type { Env } from '../types';
 
 function fakeEnv(
@@ -24,7 +24,6 @@ function fakeEnv(
   return {
     DB: db,
     DOMAIN: 'lenscli.com',
-    ADMIN_KEY: 'lma_admin',
     statements,
   } as unknown as Env & { statements: string[] };
 }
@@ -70,65 +69,6 @@ describe('temporary mailbox provisioning', () => {
         method: 'POST',
         body: JSON.stringify({ name: 'sales' }),
         headers: { 'Content-Type': 'application/json' },
-      }),
-      env,
-    );
-    expect(response.status).toBe(400);
-    expect(env.statements).toHaveLength(0);
-  });
-
-  it('rejects reserved brand aliases for persistent provisioning too', async () => {
-    const env = fakeEnv();
-    const response = await handleProvision(
-      new Request('https://api.lenscli.com/api/v1/mail/provision', {
-        method: 'POST',
-        body: JSON.stringify({ name: 'contact' }),
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer lma_admin' },
-      }),
-      env,
-    );
-    expect(response.status).toBe(400);
-    expect(env.statements).toHaveLength(0);
-  });
-
-
-  it('requires an admin key for legacy direct provisioning', async () => {
-    const env = fakeEnv();
-    const response = await handleProvision(
-      new Request('https://api.lenscli.com/api/v1/mail/provision', {
-        method: 'POST',
-        body: JSON.stringify({ name: 'contact' }),
-        headers: { 'Content-Type': 'application/json' },
-      }),
-      env,
-    );
-    expect(response.status).toBe(403);
-    expect(env.statements).toHaveLength(0);
-  });
-
-  it('persists a validated display name for persistent provisioning', async () => {
-    const env = fakeEnv();
-    const response = await handleProvision(
-      new Request('https://api.lenscli.com/api/v1/mail/provision', {
-        method: 'POST',
-        body: JSON.stringify({ name: 'checkout-agent', displayName: 'Checkout Agent' }),
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer lma_admin' },
-      }),
-      env,
-    );
-    expect(response.status).toBe(201);
-    const body = await response.json() as { data: { displayName: string } };
-    expect(body.data.displayName).toBe('Checkout Agent');
-    expect(env.statements.some((sql) => sql.includes('display_name'))).toBe(true);
-  });
-
-  it('rejects header injection in a display name', async () => {
-    const env = fakeEnv();
-    const response = await handleProvision(
-      new Request('https://api.lenscli.com/api/v1/mail/provision', {
-        method: 'POST',
-        body: JSON.stringify({ name: 'checkout-agent', displayName: 'Checkout\r\nBcc: attacker@example.com' }),
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer lma_admin' },
       }),
       env,
     );

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Remove the legacy direct `POST /api/v1/mail/provision` endpoint; persistent mailboxes are created only through the email-verified request/verify flow.
+
 ## 0.2.2 — 2026-12-24
 
 - Require verifying an existing email address before creating a persistent mailbox.

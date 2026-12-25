@@ -3,7 +3,6 @@ import {
   ok,
   validationError,
   rateLimited,
-  forbidden,
   networkError,
 } from '../lib/response';
 import { generateApiKey, hashKey, keyPrefix } from '../lib/auth';
@@ -31,79 +30,6 @@ const NOUNS = [
   'falcon', 'phoenix', 'cipher', 'beacon', 'anchor', 'prism', 'atlas', 'nexus',
   'vortex', 'summit', 'forge', 'herald', 'sentinel', 'harbor', 'raven', 'lotus',
 ];
-
-/**
- * POST /api/v1/mail/provision — Create new mailbox + API key (admin only)
- *
- * Public provisioning must verify an email address through
- * /api/v1/mail/provision/request and /api/v1/mail/provision/verify first.
- */
-async function isAdminRequest(request: Request, env: Env): Promise<boolean> {
-  const authHeader = request.headers.get('Authorization');
-  return Boolean(
-    authHeader?.startsWith('Bearer lma_') &&
-    env.ADMIN_KEY &&
-    (await hashKey(authHeader.slice(7))) === (await hashKey(env.ADMIN_KEY))
-  );
-}
-
-export async function handleProvision(
-  request: Request,
-  env: Env
-): Promise<Response> {
-  if (!(await isAdminRequest(request, env))) {
-    return forbidden('Admin access required');
-  }
-
-  const body = await request.json<{ name?: string; displayName?: unknown }>().catch(() => ({}));
-  let displayName: string | null;
-  try {
-    displayName = validateDisplayName((body as { displayName?: unknown }).displayName);
-  } catch (error) {
-    return validationError(error instanceof Error ? error.message : 'Invalid display name');
-  }
-  const name = (body as { name?: string }).name?.toLowerCase().replace(/[^a-z0-9._-]/g, '');
-
-  if (!name || name.length < 1 || name.length > 64) {
-    // Same error shape as "address taken" — prevents enumeration
-    return validationError('Could not provision mailbox');
-  }
-
-  // Reserved names that can't be provisioned
-  if (isReservedMailboxName(name)) {
-    // Same error shape — prevents enumeration of reserved names
-    return validationError('Could not provision mailbox');
-  }
-
-  const address = `${name}@${env.DOMAIN}`;
-
-  // Check if address already taken (same error shape to prevent enumeration)
-  const existing = await env.DB.prepare(
-    'SELECT id FROM mailboxes WHERE address = ?'
-  ).bind(address).first();
-
-  if (existing) {
-    return validationError('Could not provision mailbox');
-  }
-
-  // Create mailbox + key
-  const mailboxId = ulid();
-  const apiKey = generateApiKey();
-  const hash = await hashKey(apiKey);
-  const prefix = keyPrefix(apiKey);
-  const keyId = ulid();
-
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO mailboxes (id, address, display_name, domain) VALUES (?, ?, ?, ?)`
-    ).bind(mailboxId, address, displayName, env.DOMAIN),
-    env.DB.prepare(
-      `INSERT INTO api_keys (id, mailbox_id, key_hash, key_prefix) VALUES (?, ?, ?, ?)`
-    ).bind(keyId, mailboxId, hash, prefix),
-  ]);
-
-  return ok({ address, apiKey, mailboxId, ...(displayName ? { displayName } : {}) }, 201);
-}
 
 const PROVISION_OTP_TTL_MINUTES = 10;
 const PROVISION_OTP_MAX_ATTEMPTS = 5;

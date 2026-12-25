@@ -1,7 +1,7 @@
 import type { Env, AuthContext } from '../types';
 import { authenticate, authError } from '../lib/auth';
 import { ok, notFound, validationError, forbidden } from '../lib/response';
-import { handleProvision, handleProvisionRequest, handleProvisionVerify, handleTemporaryProvision, handleRotateKey, handleRevokeKey, handleOwnerToken, handleGetVerifyCode, handleDeleteOwnerToken } from './provision';
+import { handleProvisionRequest, handleProvisionVerify, handleTemporaryProvision, handleRotateKey, handleRevokeKey, handleOwnerToken, handleGetVerifyCode, handleDeleteOwnerToken } from './provision';
 import { handleGetMessages, handleGetMessage, handleDeleteMessage, handleSearchMessages, handleWaitMessage, handleDownloadAttachment, handleGetThread, handleGetQuarantine, handleReleaseQuarantine } from './messages';
 import { handleSend, handleReply, handleForward } from './send';
 import { handleGetStats } from './stats';
@@ -34,10 +34,6 @@ export async function handleApi(
   }
   if (path === '/api/v1/mail/provision/verify' && method === 'POST') {
     return handleProvisionVerify(request, env);
-  }
-  // Legacy direct provisioning is admin-only
-  if (path === '/api/v1/mail/provision' && method === 'POST') {
-    return handleProvision(request, env);
   }
   if (path === '/api/v1/mail/temp' && method === 'POST') {
     return handleTemporaryProvision(request, env);
