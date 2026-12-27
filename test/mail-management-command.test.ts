@@ -42,7 +42,7 @@ describe("mail management command module", () => {
       }),
     ).rejects.toMatchObject({ code: 5 });
 
-    expect(error).toHaveBeenCalledWith("Usage: lens mail.save <message-id> [filename] [--out <dir>] [--all]");
+    expect(error).toHaveBeenCalledWith("Usage: lens-mail save <message-id> [filename] [--out <dir>] [--all]");
   });
 
   it("preserves auth exit semantics for wrapped mail.tags", async () => {

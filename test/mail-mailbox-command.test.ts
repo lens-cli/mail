@@ -73,7 +73,7 @@ describe("mail mailbox command module", () => {
       }),
     ).rejects.toMatchObject({ code: 5 });
 
-    expect(error).toHaveBeenCalledWith("Usage: lens mail.read <message-id>");
+    expect(error).toHaveBeenCalledWith("Usage: lens-mail read <message-id>");
   });
 
   it("exits two when wrapped mailbox commands have no configured identity", async () => {

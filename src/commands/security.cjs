@@ -6,7 +6,7 @@ const {
   resolveMailIdentity,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
-const { emitHint, errorRecoveryHint } = require("./feedback.cjs");
+const { emitHint, emitMissingHint, errorRecoveryHint } = require("./feedback.cjs");
 
 const MAIL_SECURITY_COMMANDS = new Set([
   "mail.verify",
@@ -123,7 +123,7 @@ async function runVerify(args, deps) {
     deps.processRef.stderr.write("  SAVE THIS — it won't be shown again.\n\n");
     deps.processRef.stderr.write(`  Your first code: verify:${data.first_code} (expires in ${data.expires_in}s)\n\n`);
     deps.processRef.stderr.write("  Usage:\n");
-    deps.processRef.stderr.write("    lens mail.verify code     → get current 6-digit code\n");
+    deps.processRef.stderr.write("    lens-mail verify code     → get current 6-digit code\n");
     deps.processRef.stderr.write("    Include \"verify:XXXXXX\" in your email to authenticate.\n\n");
     emitHint(deps, "Next: lens-mail verify code (get the current code before sending)");
   } catch (err) {
@@ -139,7 +139,7 @@ async function runBlock(args, deps) {
   const identity = requireIdentity(flags, deps);
   const sender = positional[0];
   if (!sender) {
-    deps.consoleRef.error("Usage: lens mail.block <email-or-@domain> [reason]");
+    deps.consoleRef.error("Usage: lens-mail block <email-or-@domain> [reason]");
     throw new MailSecurityExit(5);
   }
   const reason = positional.slice(1).join(" ");
@@ -163,7 +163,7 @@ async function runUnblock(args, deps) {
   const identity = requireIdentity(flags, deps);
   const sender = positional[0];
   if (!sender) {
-    deps.consoleRef.error("Usage: lens mail.unblock <email-or-@domain>");
+    deps.consoleRef.error("Usage: lens-mail unblock <email-or-@domain>");
     throw new MailSecurityExit(5);
   }
   try {
@@ -230,12 +230,13 @@ async function runQuarantine(args, deps) {
       deps.processRef.stderr.write(`  ${msg.id}  ${(msg.from || "unknown").slice(0, 30).padEnd(32)}${(msg.subject || "(no subject)").slice(0, 40)}\n`);
       if (flagsText) deps.processRef.stderr.write(`    Flags: ${flagsText}\n`);
     }
-    deps.processRef.stderr.write("\nUse 'lens mail.release <id>' to release to inbox.\n");
-    deps.processRef.stderr.write("Use 'lens mail.delete <id>' to delete.\n");
-    deps.processRef.stderr.write("Use 'lens mail.block <sender>' to block the sender.\n");
+    deps.processRef.stderr.write("\nUse 'lens-mail release <id>' to release to inbox.\n");
+    deps.processRef.stderr.write("Use 'lens-mail delete <id>' to delete.\n");
+    deps.processRef.stderr.write("Use 'lens-mail block <sender>' to block the sender.\n");
   } catch (err) {
     if (err instanceof MailSecurityExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailSecurityExit(3);
   }
 }
@@ -245,7 +246,7 @@ async function runRelease(args, deps) {
   const identity = requireIdentity(flags, deps);
   const messageId = positional[0];
   if (!messageId) {
-    deps.consoleRef.error("Usage: lens mail.release <message-id>");
+    deps.consoleRef.error("Usage: lens-mail release <message-id>");
     throw new MailSecurityExit(5);
   }
   try {
@@ -289,10 +290,12 @@ function runMailSecurityCommand({ command, args, ...overrides }) {
       if (error.message && !/^Mail security command exited/.test(error.message)) {
         deps.consoleRef.error(error.message);
       }
+      emitMissingHint(deps, error.code);
       deps.processRef.exit(error.code);
       return;
     }
     deps.consoleRef.error(`Error: ${error.message}`);
+    emitHint(deps, "Check the identity (lens-mail whoami) and retry the same command. Run: lens-mail --help for commands");
     deps.processRef.exit(1);
   });
 }

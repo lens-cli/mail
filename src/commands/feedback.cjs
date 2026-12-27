@@ -1,7 +1,24 @@
 "use strict";
 
+const hintState = new WeakMap();
+
 function emitHint(deps, message) {
-  if (message) deps.processRef.stderr.write(`${message}\n`);
+  if (!message) return;
+  hintState.set(deps.processRef, true);
+  deps.processRef.stderr.write(`${message}\n`);
+}
+
+function fallbackHint(code) {
+  if (code === 2) {
+    return "Check the identity: lens-mail whoami. If it is missing or invalid: lens-mail setup --name <name> --email <you@example.com>";
+  }
+  if (code === 4) return "Wait for the retry window, then rerun the same command.";
+  if (code === 5) return "Check the Usage line above and retry. Run: lens-mail --help (all commands)";
+  return "Check the identity (lens-mail whoami) and retry the same command. Run: lens-mail --help for commands";
+}
+
+function emitMissingHint(deps, code) {
+  if (!hintState.get(deps.processRef)) emitHint(deps, fallbackHint(code));
 }
 
 function errorRecoveryHint(context, status) {
@@ -22,4 +39,4 @@ function errorRecoveryHint(context, status) {
   return "Check the identity: lens-mail whoami; if it still fails, retry the command or run lens-mail --help.";
 }
 
-module.exports = { emitHint, errorRecoveryHint };
+module.exports = { emitHint, emitMissingHint, errorRecoveryHint };

@@ -12,7 +12,7 @@ const {
   resolveMailIdentity,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
-const { emitHint, errorRecoveryHint } = require("./feedback.cjs");
+const { emitHint, emitMissingHint, errorRecoveryHint } = require("./feedback.cjs");
 
 const MAIL_MANAGEMENT_COMMANDS = new Set([
   "mail.save",
@@ -171,7 +171,7 @@ async function runSave(args, deps) {
   const identity = requireIdentity(flags, deps);
   const messageId = positional[0];
   if (!messageId) {
-    deps.consoleRef.error("Usage: lens mail.save <message-id> [filename] [--out <dir>] [--all]");
+    deps.consoleRef.error("Usage: lens-mail save <message-id> [filename] [--out <dir>] [--all]");
     throw new MailManagementExit(5);
   }
 
@@ -249,7 +249,7 @@ async function runTag(args, deps) {
   const messageId = positional[0];
   const tags = positional.slice(1);
   if (!messageId || tags.length === 0) {
-    deps.consoleRef.error("Usage: lens mail.tag <message-id> <tag> [tag2...]");
+    deps.consoleRef.error("Usage: lens-mail tag <message-id> <tag> [tag2...]");
     throw new MailManagementExit(5);
   }
 
@@ -275,7 +275,7 @@ async function runUntag(args, deps) {
   const messageId = positional[0];
   const tags = positional.slice(1);
   if (!messageId || tags.length === 0) {
-    deps.consoleRef.error("Usage: lens mail.untag <message-id> <tag> [tag2...]");
+    deps.consoleRef.error("Usage: lens-mail untag <message-id> <tag> [tag2...]");
     throw new MailManagementExit(5);
   }
 
@@ -341,7 +341,7 @@ async function runFilterAdd(args, deps) {
   const identity = requireIdentity(flags, deps);
   const name = positional[0];
   if (!name) {
-    deps.consoleRef.error("Usage: lens mail.filter.add <name> --from <pattern> --subject <pattern>");
+    deps.consoleRef.error("Usage: lens-mail filter.add <name> --from <pattern> --subject <pattern>");
     throw new MailManagementExit(5);
   }
   if (!flags.from && !flags.subject) {
@@ -419,7 +419,7 @@ async function runFilterRemove(args, deps) {
   const identity = requireIdentity(flags, deps);
   const name = positional[0];
   if (!name) {
-    deps.consoleRef.error("Usage: lens mail.filter.remove <name>");
+    deps.consoleRef.error("Usage: lens-mail filter.remove <name>");
     throw new MailManagementExit(5);
   }
 
@@ -444,7 +444,7 @@ async function runDraft(args, deps) {
   const identity = requireIdentity(flags, deps);
   const subCmd = positional[0];
   if (!subCmd) {
-    deps.consoleRef.error("Usage: lens mail.draft <save|list|read|edit|send|delete> [args]");
+    deps.consoleRef.error("Usage: lens-mail draft <save|list|read|edit|send|delete> [args]");
     throw new MailManagementExit(5);
   }
 
@@ -453,7 +453,7 @@ async function runDraft(args, deps) {
   try {
     if (subCmd === "save") {
       if (!flags.to || !flags.subject) {
-        deps.consoleRef.error("Usage: lens mail.draft save --to <addr> --subject <subj> --body <text>");
+        deps.consoleRef.error("Usage: lens-mail draft save --to <addr> --subject <subj> --body <text>");
         throw new MailManagementExit(5);
       }
       const payload = { to: flags.to, subject: flags.subject };
@@ -507,7 +507,7 @@ async function runDraft(args, deps) {
     if (subCmd === "read") {
       const draftId = subPositional[0];
       if (!draftId) {
-        deps.consoleRef.error("Usage: lens mail.draft read <id>");
+        deps.consoleRef.error("Usage: lens-mail draft read <id>");
         throw new MailManagementExit(5);
       }
       const response = await deps.mailRequest("GET", `/api/v1/mail/drafts/${encodeURIComponent(draftId)}`, null, identity.apiKey);
@@ -530,7 +530,7 @@ async function runDraft(args, deps) {
     if (subCmd === "edit") {
       const draftId = subPositional[0];
       if (!draftId) {
-        deps.consoleRef.error("Usage: lens mail.draft edit <id> --to <addr> --subject <subj> --body <text>");
+        deps.consoleRef.error("Usage: lens-mail draft edit <id> --to <addr> --subject <subj> --body <text>");
         throw new MailManagementExit(5);
       }
 
@@ -552,7 +552,7 @@ async function runDraft(args, deps) {
     if (subCmd === "send") {
       const draftId = subPositional[0];
       if (!draftId) {
-        deps.consoleRef.error("Usage: lens mail.draft send <id>");
+        deps.consoleRef.error("Usage: lens-mail draft send <id>");
         throw new MailManagementExit(5);
       }
       const response = await deps.mailRequest("POST", `/api/v1/mail/drafts/${encodeURIComponent(draftId)}/send`, null, identity.apiKey);
@@ -569,7 +569,7 @@ async function runDraft(args, deps) {
     if (subCmd === "delete") {
       const draftId = subPositional[0];
       if (!draftId) {
-        deps.consoleRef.error("Usage: lens mail.draft delete <id>");
+        deps.consoleRef.error("Usage: lens-mail draft delete <id>");
         throw new MailManagementExit(5);
       }
       const response = await deps.mailRequest("DELETE", `/api/v1/mail/drafts/${encodeURIComponent(draftId)}`, null, identity.apiKey);
@@ -583,7 +583,7 @@ async function runDraft(args, deps) {
     }
 
     deps.consoleRef.error(`Unknown draft command: ${subCmd}`);
-    deps.consoleRef.error("Usage: lens mail.draft <save|list|read|edit|send|delete> [args]");
+    deps.consoleRef.error("Usage: lens-mail draft <save|list|read|edit|send|delete> [args]");
     emitHint(deps, "Run: lens-mail draft list (see saved drafts) or lens-mail --help");
     throw new MailManagementExit(5);
   } catch (err) {
@@ -599,7 +599,7 @@ async function runThread(args, deps) {
   const identity = requireIdentity(flags, deps);
   const messageId = positional[0];
   if (!messageId) {
-    deps.consoleRef.error("Usage: lens mail.thread <message-id> [--full]");
+    deps.consoleRef.error("Usage: lens-mail thread <message-id> [--full]");
     throw new MailManagementExit(5);
   }
 
@@ -675,10 +675,12 @@ function runMailManagementCommand({ command, args, ...overrides }) {
       if (error.message && !/^Mail management command exited/.test(error.message)) {
         deps.consoleRef.error(error.message);
       }
+      emitMissingHint(deps, error.code);
       deps.processRef.exit(error.code);
       return;
     }
     deps.consoleRef.error(`Error: ${error.message}`);
+    emitHint(deps, "Check the identity (lens-mail whoami) and retry the same command. Run: lens-mail --help for commands");
     deps.processRef.exit(1);
   });
 }

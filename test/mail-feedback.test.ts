@@ -47,4 +47,23 @@ describe("lens-mail feedback hints", () => {
     expect(errorRecoveryHint("message 01abc", 404)).toContain("lens-mail check");
     expect(errorRecoveryHint("draft 01abc", 404)).toContain("lens-mail draft list");
   });
+
+  it("emits a fallback hint when a usage error was not already hinted", async () => {
+    const write = vi.fn();
+    const exit = vi.fn();
+
+    mailboxCommands.runMailboxMailCommand({
+      command: "mail.read",
+      args: [],
+      parseMailFlags: () => ({ flags: {}, positional: [] }),
+      resolveMailIdentity: () => ({ apiKey: "key", address: "agent@lenscli.com" }),
+      checkMailPermissions: vi.fn(),
+      consoleRef: { log: vi.fn(), error: vi.fn() },
+      processRef: { exit, stderr: { write } },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(exit).toHaveBeenCalledWith(5);
+    expect(hintsFrom(write)).toContain("lens-mail --help");
+  });
 });

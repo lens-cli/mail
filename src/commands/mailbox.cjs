@@ -8,7 +8,7 @@ const {
   resolveMailIdentity,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
-const { emitHint, errorRecoveryHint } = require("./feedback.cjs");
+const { emitHint, emitMissingHint, errorRecoveryHint } = require("./feedback.cjs");
 
 const MAILBOX_MAIL_COMMANDS = new Set([
   "mail.whoami",
@@ -219,7 +219,7 @@ async function runRead(args, deps) {
   const identity = requireIdentity(flags, deps);
   const messageId = positional[0];
   if (!messageId) {
-    deps.consoleRef.error("Usage: lens mail.read <message-id>");
+    deps.consoleRef.error("Usage: lens-mail read <message-id>");
     throw new MailExit(5);
   }
 
@@ -291,7 +291,7 @@ async function runSend(args, deps) {
   const subject = positional[1];
   let body = positional[2] || "";
   if (!to || !subject) {
-    deps.consoleRef.error('Usage: lens mail.send <to> "<subject>" "<body>"');
+    deps.consoleRef.error('Usage: lens-mail send <to> "<subject>" "<body>"');
     deps.consoleRef.error("Options: --body-file <path>, --html <html>, --cc <addr>, --bcc <addr>, --attach <path>");
     throw new MailExit(5);
   }
@@ -532,7 +532,7 @@ async function runDelete(args, deps) {
   const identity = requireIdentity(flags, deps);
   const messageId = positional[0];
   if (!messageId) {
-    deps.consoleRef.error("Usage: lens mail.delete <message-id>");
+    deps.consoleRef.error("Usage: lens-mail delete <message-id>");
     throw new MailExit(5);
   }
   try {
@@ -621,10 +621,12 @@ function runMailboxMailCommand({ command, args, ...overrides }) {
   const deps = buildDependencies(overrides);
   return executeMailboxMailCommand({ command, args, ...overrides }).catch((error) => {
     if (error instanceof MailExit) {
+      emitMissingHint(deps, error.code);
       deps.processRef.exit(error.code);
       return;
     }
     deps.consoleRef.error(`Error: ${error.message}`);
+    emitHint(deps, "Check the identity (lens-mail whoami) and retry the same command. Run: lens-mail --help for commands");
     deps.processRef.exit(1);
   });
 }

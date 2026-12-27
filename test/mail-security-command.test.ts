@@ -39,7 +39,7 @@ describe("mail security command module", () => {
       }),
     ).rejects.toMatchObject({ code: 5 });
 
-    expect(error).toHaveBeenCalledWith("Usage: lens mail.release <message-id>");
+    expect(error).toHaveBeenCalledWith("Usage: lens-mail release <message-id>");
   });
 
   it("preserves auth exit semantics for wrapped mail.blocked", async () => {

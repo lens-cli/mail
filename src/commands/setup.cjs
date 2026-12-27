@@ -11,7 +11,7 @@ const {
   saveMailProfile,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
-const { emitHint } = require("./feedback.cjs");
+const { emitHint, emitMissingHint } = require("./feedback.cjs");
 const { parseTemporaryTtl } = require("../temporary.cjs");
 
 const MAIL_SETUP_COMMANDS = new Set(["mail.setup", "mail.temp"]);
@@ -346,10 +346,12 @@ function runMailSetupCommand({ command, args, ...overrides }) {
   return executeMailSetupCommand({ command, args, ...overrides }).catch((error) => {
     const deps = buildDependencies(overrides);
     if (error instanceof MailSetupExit) {
+      emitMissingHint(deps, error.code);
       deps.processRef.exit(error.code);
       return;
     }
     deps.consoleRef.error(`Error: ${error.message}`);
+    emitHint(deps, "Check the identity (lens-mail whoami) and retry the same command. Run: lens-mail --help for commands");
     deps.processRef.exit(1);
   });
 }
