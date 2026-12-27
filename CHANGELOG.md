@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 — 2026-12-27
 
 - Remove the legacy direct `POST /api/v1/mail/provision` endpoint; persistent mailboxes are created only through the email-verified request/verify flow.
+- Add next-step and error-recovery hints to CLI commands, so agents know what to do next on success, empty results, and failures.
 
 ## 0.2.2 — 2026-12-24
 

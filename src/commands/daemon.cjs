@@ -29,6 +29,7 @@ function printLogs(args) {
     content = fs.readFileSync(LOG_PATH, "utf8");
   } catch {
     console.log("No daemon log yet.");
+    process.stderr.write("Next: lens-mail daemon start\n");
     return;
   }
 
@@ -40,13 +41,20 @@ async function runMailDaemonCommand({ command, args = [] }) {
     await daemon.ensureDaemon();
     await new Promise((resolve) => setTimeout(resolve, 1200));
     const status = await daemon.getDaemonStatus();
-    console.log(status.running === false ? "Daemon failed to start." : `Daemon running (pid ${status.pid}).`);
+    if (status.running === false) {
+      console.log("Daemon failed to start.");
+      process.stderr.write("Next: lens-mail daemon logs (check why it failed)\n");
+    } else {
+      console.log(`Daemon running (pid ${status.pid}).`);
+      process.stderr.write("Next: lens-mail check (or lens-mail daemon status)\n");
+    }
     return;
   }
 
   if (command === "mail.daemon.stop") {
     await daemon.stopDaemon();
     console.log("Daemon stopped.");
+    process.stderr.write("Restart with: lens-mail daemon start\n");
     return;
   }
 
@@ -58,12 +66,14 @@ async function runMailDaemonCommand({ command, args = [] }) {
   const status = await daemon.getDaemonStatus();
   if (status.running === false) {
     console.log("Daemon: not running");
+    process.stderr.write("Start it with: lens-mail daemon start (or it starts automatically with lens-mail wait)\n");
     return;
   }
   console.log(`Daemon: running (pid ${status.pid}, up ${status.uptime}s, polling ${status.polling ? "yes" : "no"})`);
   if (status.lastPoll) {
     console.log(`Last poll: ${status.lastPoll}`);
   }
+  process.stderr.write("Next: lens-mail check (or lens-mail daemon logs)\n");
 }
 
 module.exports = { MAIL_DAEMON_COMMANDS, isMailDaemonCommand, runMailDaemonCommand };

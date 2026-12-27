@@ -12,6 +12,7 @@ const {
   resolveMailIdentity,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
+const { emitHint, errorRecoveryHint } = require("./feedback.cjs");
 
 const MAIL_MANAGEMENT_COMMANDS = new Set([
   "mail.save",
@@ -81,22 +82,27 @@ function defaultHandleMailError(response, context, deps) {
   const { status, data } = response;
   if (status === 401 || status === 403) {
     deps.consoleRef.error(`Auth error: ${data.error || "Invalid API key"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailManagementExit(2);
   }
   if (status === 404) {
     deps.consoleRef.error(`Not found: ${data.error || context || "Resource not found"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailManagementExit(1);
   }
   if (status === 429) {
     const retryAfter = data.retryAfter || "unknown";
     deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailManagementExit(4);
   }
   if (status === 400 || status === 422) {
     deps.consoleRef.error(`Validation error: ${data.error || "Bad request"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailManagementExit(5);
   }
   deps.consoleRef.error(`Error: HTTP ${status} — ${data.error || "Unknown error"}`);
+  emitHint(deps, errorRecoveryHint(context, status));
   throw new MailManagementExit(3);
 }
 
@@ -186,6 +192,7 @@ async function runSave(args, deps) {
 
     if (attachments.length === 0) {
       deps.processRef.stderr.write("No attachments\n");
+      emitHint(deps, `Read the message instead: lens-mail read ${messageId}`);
       return;
     }
 
@@ -209,6 +216,7 @@ async function runSave(args, deps) {
         deps.processRef.stderr.write(`  ${attachment.filename}${size}\n`);
       }
       deps.consoleRef.error("Specify a filename or use --all");
+      emitHint(deps, `Next: lens-mail save ${messageId} --all (or lens-mail save ${messageId} <filename>)`);
       throw new MailManagementExit(5);
     }
 
@@ -226,9 +234,11 @@ async function runSave(args, deps) {
       deps.fsRef.writeFileSync(savePath, dlResponse.buffer);
       deps.processRef.stderr.write(`Saved ${attachment.filename} (${formatFileSize(dlResponse.buffer.length)})\n`);
     }
+    emitHint(deps, `Saved into ${outDir}. Next: read the message: lens-mail read ${messageId}`);
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -247,12 +257,14 @@ async function runTag(args, deps) {
     const response = await deps.mailRequest("POST", `/api/v1/mail/messages/${encodeURIComponent(messageId)}/tags`, { tags }, identity.apiKey);
     if (response.status === 200 || response.status === 201) {
       deps.processRef.stderr.write(`Tagged: ${tags.join(", ")}\n`);
+      emitHint(deps, `Next: lens-mail check --tag ${tags[0]} (or see all tags: lens-mail tags)`);
       return;
     }
     handleMailError(response, "tag", deps);
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -271,12 +283,14 @@ async function runUntag(args, deps) {
     const response = await deps.mailRequest("DELETE", `/api/v1/mail/messages/${encodeURIComponent(messageId)}/tags`, { tags }, identity.apiKey);
     if (response.status === 200 || response.status === 204) {
       deps.processRef.stderr.write(`Untagged: ${tags.join(", ")}\n`);
+      emitHint(deps, "Next: lens-mail tags (see remaining tags)");
       return;
     }
     handleMailError(response, "untag", deps);
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -308,9 +322,16 @@ async function runTags(args, deps) {
     } else {
       deps.consoleRef.log(JSON.stringify(result, null, 2));
     }
+    if (tags.length === 0) {
+      emitHint(deps, "No tags yet. Tag a message: lens-mail tag <message-id> <tag>");
+    } else {
+      const firstName = tags[0].name || tags[0].tag || tags[0];
+      emitHint(deps, `Next: lens-mail check --tag ${firstName}`);
+    }
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -336,12 +357,14 @@ async function runFilterAdd(args, deps) {
     const response = await deps.mailRequest("POST", "/api/v1/mail/filters", { name, rules }, identity.apiKey);
     if (response.status === 200 || response.status === 201) {
       deps.processRef.stderr.write(`Filter '${name}' created\n`);
+      emitHint(deps, "Next: lens-mail filter.list (or test it: lens-mail check)");
       return;
     }
     handleMailError(response, "filter", deps);
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -377,9 +400,16 @@ async function runFilterList(args, deps) {
     } else {
       deps.consoleRef.log(JSON.stringify(result, null, 2));
     }
+    if (filters.length === 0) {
+      emitHint(deps, "No filters yet. Create one: lens-mail filter.add <name> --from <pattern> --subject <pattern>");
+    } else {
+      const firstName = filters[0].name || "<name>";
+      emitHint(deps, `Next: lens-mail filter.remove ${firstName} (or list again: lens-mail filter.list)`);
+    }
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -397,12 +427,14 @@ async function runFilterRemove(args, deps) {
     const response = await deps.mailRequest("DELETE", `/api/v1/mail/filters/${encodeURIComponent(name)}`, null, identity.apiKey);
     if (response.status === 200 || response.status === 204) {
       deps.processRef.stderr.write(`Filter '${name}' deleted\n`);
+      emitHint(deps, "Next: lens-mail filter.list (see remaining filters)");
       return;
     }
     handleMailError(response, `filter '${name}'`, deps);
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -430,7 +462,9 @@ async function runDraft(args, deps) {
       const response = await deps.mailRequest("POST", "/api/v1/mail/drafts", payload, identity.apiKey);
       if (response.status === 200 || response.status === 201) {
         const draft = response.data.data || response.data;
-        deps.processRef.stderr.write(`Draft saved: ${draft.id || draft.draftId || "unknown"}\n`);
+        const draftId = draft.id || draft.draftId || "unknown";
+        deps.processRef.stderr.write(`Draft saved: ${draftId}\n`);
+        emitHint(deps, `Next: lens-mail draft send ${draftId} (or edit: lens-mail draft edit ${draftId} --body "...")`);
         return;
       }
       handleMailError(response, "draft save", deps);
@@ -462,6 +496,11 @@ async function runDraft(args, deps) {
       } else {
         deps.consoleRef.log(JSON.stringify(result, null, 2));
       }
+      if (drafts.length === 0) {
+        emitHint(deps, 'No drafts. Save one: lens-mail draft save --to <addr> --subject "<subj>" --body "<text>"');
+      } else {
+        emitHint(deps, `Next: lens-mail draft read ${drafts[0].id || "<id>"} (or draft send ${drafts[0].id || "<id>"})`);
+      }
       return;
     }
 
@@ -484,6 +523,7 @@ async function runDraft(args, deps) {
       } else {
         deps.consoleRef.log(JSON.stringify(response.data, null, 2));
       }
+      emitHint(deps, `Next: lens-mail draft send ${draftId} (or edit: lens-mail draft edit ${draftId} --body "...")`);
       return;
     }
 
@@ -502,6 +542,7 @@ async function runDraft(args, deps) {
       const response = await deps.mailRequest("PUT", `/api/v1/mail/drafts/${encodeURIComponent(draftId)}`, payload, identity.apiKey);
       if (response.status === 200) {
         deps.processRef.stderr.write("Draft updated\n");
+        emitHint(deps, `Next: lens-mail draft read ${draftId} (or send: lens-mail draft send ${draftId})`);
         return;
       }
       handleMailError(response, `draft ${draftId}`, deps);
@@ -518,6 +559,7 @@ async function runDraft(args, deps) {
       if (response.status === 200 || response.status === 201) {
         const sendData = response.data.data || response.data;
         deps.processRef.stderr.write(`Draft sent (queued): ${sendData.sendId || sendData.id || "unknown"}\n`);
+        emitHint(deps, "Next: lens-mail wait --timeout 60 (wait for a reply) or lens-mail check");
         return;
       }
       handleMailError(response, `draft send ${draftId}`, deps);
@@ -533,6 +575,7 @@ async function runDraft(args, deps) {
       const response = await deps.mailRequest("DELETE", `/api/v1/mail/drafts/${encodeURIComponent(draftId)}`, null, identity.apiKey);
       if (response.status === 200 || response.status === 204) {
         deps.processRef.stderr.write("Draft deleted\n");
+        emitHint(deps, "Next: lens-mail draft list (see remaining drafts)");
         return;
       }
       handleMailError(response, `draft ${draftId}`, deps);
@@ -541,10 +584,12 @@ async function runDraft(args, deps) {
 
     deps.consoleRef.error(`Unknown draft command: ${subCmd}`);
     deps.consoleRef.error("Usage: lens mail.draft <save|list|read|edit|send|delete> [args]");
+    emitHint(deps, "Run: lens-mail draft list (see saved drafts) or lens-mail --help");
     throw new MailManagementExit(5);
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }
@@ -592,9 +637,15 @@ async function runThread(args, deps) {
     } else {
       deps.consoleRef.log(JSON.stringify(result, null, 2));
     }
+    if (messages.length === 0) {
+      emitHint(deps, 'No messages in this thread. Check the id with: lens-mail check (or lens-mail search "<query>")');
+    } else {
+      emitHint(deps, `Next: lens-mail read ${messageId} (full message) or lens-mail send <to> "Re: <subject>" "<body>"`);
+    }
   } catch (err) {
     if (err instanceof MailManagementExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailManagementExit(3);
   }
 }

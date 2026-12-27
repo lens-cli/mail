@@ -8,6 +8,7 @@ const {
   resolveMailIdentity,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
+const { emitHint, errorRecoveryHint } = require("./feedback.cjs");
 
 const MAILBOX_MAIL_COMMANDS = new Set([
   "mail.whoami",
@@ -76,22 +77,27 @@ function handleMailError(response, context, deps) {
   const { status, data } = response;
   if (status === 401 || status === 403) {
     deps.consoleRef.error(`Auth error: ${data.error || "Invalid API key"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailExit(2);
   }
   if (status === 404) {
     deps.consoleRef.error(`Not found: ${data.error || context || "Resource not found"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailExit(1);
   }
   if (status === 429) {
     const retryAfter = data.retryAfter || "unknown";
     deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailExit(4);
   }
   if (status === 400 || status === 422) {
     deps.consoleRef.error(`Validation error: ${data.error || "Bad request"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailExit(5);
   }
   deps.consoleRef.error(`Error: HTTP ${status} — ${data.error || "Unknown error"}`);
+  emitHint(deps, errorRecoveryHint(context, status));
   throw new MailExit(3);
 }
 
@@ -147,6 +153,11 @@ async function runWhoami(args, deps) {
       deps.consoleRef.log(`Type: temporary (expires ${identity.expiresAt || "unknown"})`);
     }
   }
+  if (identity.mailboxType === "temporary") {
+    emitHint(deps, "Next: give this address to the service, then run: lens-mail wait --extract code --timeout 120");
+  } else {
+    emitHint(deps, "Next: lens-mail check (list messages) or lens-mail send <to> \"<subject>\" \"<body>\"");
+  }
 }
 
 async function runCheck(args, deps) {
@@ -168,10 +179,10 @@ async function runCheck(args, deps) {
 
     const result = response.data;
     const data = result.data || result;
+    const messages = data.messages || [];
 
     if (flags.pretty) {
       deps.processRef.stderr.write(`Inbox: ${data.count || 0} messages (${data.unread || 0} unread)\n\n`);
-      const messages = data.messages || [];
       if (messages.length === 0) {
         deps.processRef.stderr.write("  (no messages)\n");
       } else {
@@ -190,9 +201,15 @@ async function runCheck(args, deps) {
     } else {
       deps.consoleRef.log(JSON.stringify(result, null, 2));
     }
+    if (messages.length === 0) {
+      emitHint(deps, "Inbox is empty. Wait for mail: lens-mail wait --extract code --timeout 120 (or give this address to the service)");
+    } else {
+      emitHint(deps, `Next: lens-mail read ${messages[0].id} (or shortcuts: lens-mail code / lens-mail link)`);
+    }
   } catch (err) {
     if (err instanceof MailExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailExit(3);
   }
 }
@@ -258,9 +275,11 @@ async function runRead(args, deps) {
     } else {
       deps.consoleRef.log(msg.body_text || msg.body || "");
     }
+    emitHint(deps, `Next: lens-mail thread ${messageId} (whole conversation) or lens-mail save ${messageId} --all (attachments)`);
   } catch (err) {
     if (err instanceof MailExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailExit(3);
   }
 }
@@ -312,6 +331,7 @@ async function runSend(args, deps) {
       deps.processRef.stderr.write(" sent\n");
       const sendData = response.data.data || response.data;
       deps.consoleRef.log(JSON.stringify(sendData, null, 2));
+      emitHint(deps, "Next: lens-mail wait --timeout 60 --extract code (wait for a reply) or lens-mail check");
     } else {
       deps.processRef.stderr.write(" failed\n");
       handleMailError(response, "send", deps);
@@ -320,6 +340,7 @@ async function runSend(args, deps) {
     if (err instanceof MailExit) throw err;
     deps.processRef.stderr.write(" failed\n");
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Retry the same send (or check the identity: lens-mail whoami)");
     throw new MailExit(3);
   }
 }
@@ -338,12 +359,14 @@ async function runCode(args, deps) {
     const messages = checkData.messages || [];
     if (messages.length === 0) {
       deps.processRef.stderr.write("No messages found.\n");
+      emitHint(deps, "Wait for the email first: lens-mail wait --extract code --timeout 120 (or check: lens-mail check)");
       throw new MailExit(1);
     }
     for (const msg of messages) {
       const subjectCode = extractVerificationCode(msg.subject || "");
       if (subjectCode) {
         deps.consoleRef.log(subjectCode);
+        emitHint(deps, `Next: lens-mail read ${msg.id} to see the full message (or lens-mail delete ${msg.id} to clean up)`);
         return;
       }
       const readRes = await deps.mailRequest("GET", `/api/v1/mail/messages/${encodeURIComponent(msg.id)}`, null, identity.apiKey);
@@ -352,14 +375,17 @@ async function runCode(args, deps) {
       const bodyCode = extractVerificationCode(readMsg.body_text || readMsg.body || "");
       if (bodyCode) {
         deps.consoleRef.log(bodyCode);
+        emitHint(deps, `Next: lens-mail read ${msg.id} to see the full message (or lens-mail delete ${msg.id} to clean up)`);
         return;
       }
     }
     deps.processRef.stderr.write("No verification code found in recent messages.\n");
+    emitHint(deps, "Inspect recent messages: lens-mail check (then lens-mail read <message-id>)");
     throw new MailExit(1);
   } catch (err) {
     if (err instanceof MailExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailExit(3);
   }
 }
@@ -378,9 +404,11 @@ async function runLink(command, args, deps) {
     const messages = checkData.messages || [];
     if (messages.length === 0) {
       deps.processRef.stderr.write("No messages found.\n");
+      emitHint(deps, "Wait for the email first: lens-mail wait --extract link --timeout 120 (or check: lens-mail check)");
       throw new MailExit(1);
     }
     const collectedLinks = [];
+    let linkSourceId = null;
     for (const msg of messages) {
       const readRes = await deps.mailRequest("GET", `/api/v1/mail/messages/${encodeURIComponent(msg.id)}`, null, identity.apiKey);
       if (readRes.status !== 200) continue;
@@ -388,19 +416,24 @@ async function runLink(command, args, deps) {
       const links = extractLinks(readMsg.body_text || readMsg.body || "");
       if (!allLinks && links.length > 0) {
         deps.consoleRef.log(links[0]);
+        emitHint(deps, `Next: lens-mail read ${msg.id} (full message) or lens-mail wait --extract link`);
         return;
       }
       collectedLinks.push(...links);
+      if (links.length > 0 && !linkSourceId) linkSourceId = msg.id;
       if (!allLinks && collectedLinks.length > 0) break;
     }
     if (collectedLinks.length === 0) {
       deps.processRef.stderr.write("No links found in recent messages.\n");
+      emitHint(deps, "Inspect recent messages: lens-mail check (then lens-mail read <message-id>)");
       throw new MailExit(1);
     }
     for (const link of [...new Set(collectedLinks)]) deps.consoleRef.log(link);
+    emitHint(deps, linkSourceId ? `Next: lens-mail read ${linkSourceId} to see the context for these links` : "Next: open a link above, or lens-mail check");
   } catch (err) {
     if (err instanceof MailExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailExit(3);
   }
 }
@@ -460,6 +493,7 @@ async function runWait(args, deps) {
           }
         }
         deps.processRef.stderr.write("Email arrived but no verification code found.\n");
+        emitHint(deps, `Next: lens-mail read ${match.id} to find the code manually`);
         throw new MailExit(1);
       }
       if (extractMode === "link" || extractMode === "links") {
@@ -470,15 +504,18 @@ async function runWait(args, deps) {
           if (links.length > 0) {
             if (extractMode === "link") deps.consoleRef.log(links[0]);
             else for (const link of links) deps.consoleRef.log(link);
+            emitHint(deps, `Next: lens-mail read ${match.id} (full message) or lens-mail wait --extract link`);
             return;
           }
         }
         deps.processRef.stderr.write("Email arrived but no links found.\n");
+        emitHint(deps, `Next: lens-mail read ${match.id} to find the link manually`);
         throw new MailExit(1);
       }
       const readRes = await deps.mailRequest("GET", `/api/v1/mail/messages/${encodeURIComponent(match.id)}`, null, identity.apiKey);
       if (readRes.status === 200) deps.consoleRef.log(JSON.stringify(readRes.data.data || readRes.data, null, 2));
       else deps.consoleRef.log(JSON.stringify(match, null, 2));
+      emitHint(deps, `Next: lens-mail read ${match.id} (or lens-mail search --from ${match.from || "<sender>"} to see the thread)`);
       return;
     } catch (err) {
       if (err instanceof MailExit) throw err;
@@ -486,6 +523,7 @@ async function runWait(args, deps) {
   }
   deps.processRef.stderr.write("\n");
   deps.consoleRef.error(`Timeout: no matching email received within ${timeoutSec}s`);
+  emitHint(deps, "Check what arrived: lens-mail check (or raise the timeout: --timeout 300; make sure the sender has this address)");
   throw new MailExit(1);
 }
 
@@ -501,12 +539,14 @@ async function runDelete(args, deps) {
     const response = await deps.mailRequest("DELETE", `/api/v1/mail/messages/${encodeURIComponent(messageId)}`, null, identity.apiKey);
     if (response.status === 200 || response.status === 204) {
       deps.processRef.stderr.write(`Deleted message ${messageId}\n`);
+      emitHint(deps, "Next: lens-mail check (see remaining messages)");
     } else {
       handleMailError(response, `message ${messageId}`, deps);
     }
   } catch (err) {
     if (err instanceof MailExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailExit(3);
   }
 }
@@ -529,16 +569,16 @@ async function runSearch(args, deps) {
     if (response.status !== 200) return handleMailError(response, "search", deps);
     const result = response.data;
     const searchData = result.data || result;
+    const found = searchData.messages || [];
     if (flags.pretty) {
-      const messages = searchData.messages || [];
-      deps.processRef.stderr.write(`Search results: ${messages.length} messages\n\n`);
-      if (messages.length === 0) {
+      deps.processRef.stderr.write(`Search results: ${found.length} messages\n\n`);
+      if (found.length === 0) {
         deps.processRef.stderr.write("  (no results)\n");
       } else {
         const hdr = "  " + "STATUS".padEnd(8) + "FROM".padEnd(30) + "SUBJECT".padEnd(40) + "TIME";
         deps.processRef.stderr.write(hdr + "\n");
         deps.processRef.stderr.write("  " + "-".repeat(hdr.trim().length) + "\n");
-        for (const msg of messages) {
+        for (const msg of found) {
           const status = msg.read ? "  read" : "* NEW ";
           const flagWarn = msg.flagged ? " \u26a0" : "";
           const from = (msg.from || "unknown").slice(0, 28).padEnd(30);
@@ -550,9 +590,15 @@ async function runSearch(args, deps) {
     } else {
       deps.consoleRef.log(JSON.stringify(result, null, 2));
     }
+    if (found.length === 0) {
+      emitHint(deps, 'No matches. Broaden the query: lens-mail search "<query>" (or list the inbox: lens-mail check)');
+    } else {
+      emitHint(deps, `Next: lens-mail read ${found[0].id} (or refine: lens-mail search --from <addr>)`);
+    }
   } catch (err) {
     if (err instanceof MailExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailExit(3);
   }
 }

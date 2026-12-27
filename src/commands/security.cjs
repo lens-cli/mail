@@ -6,6 +6,7 @@ const {
   resolveMailIdentity,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
+const { emitHint, errorRecoveryHint } = require("./feedback.cjs");
 
 const MAIL_SECURITY_COMMANDS = new Set([
   "mail.verify",
@@ -56,22 +57,27 @@ function defaultHandleMailError(response, context, deps) {
   const { status, data } = response;
   if (status === 401 || status === 403) {
     deps.consoleRef.error(`Auth error: ${data.error || "Invalid API key"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailSecurityExit(2);
   }
   if (status === 404) {
     deps.consoleRef.error(`Not found: ${data.error || context || "Resource not found"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailSecurityExit(1);
   }
   if (status === 429) {
     const retryAfter = data.retryAfter || "unknown";
     deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailSecurityExit(4);
   }
   if (status === 400 || status === 422) {
     deps.consoleRef.error(`Validation error: ${data.error || "Bad request"}`);
+    emitHint(deps, errorRecoveryHint(context, status));
     throw new MailSecurityExit(5);
   }
   deps.consoleRef.error(`Error: HTTP ${status} — ${data.error || "Unknown error"}`);
+  emitHint(deps, errorRecoveryHint(context, status));
   throw new MailSecurityExit(3);
 }
 
@@ -90,6 +96,7 @@ async function runVerify(args, deps) {
       const response = await deps.mailRequest("DELETE", "/api/v1/mail/owner-token", null, identity.apiKey);
       if (response.status !== 200) return handleMailError(response, "owner verification", deps);
       deps.processRef.stderr.write("Owner verification removed.\n");
+      emitHint(deps, "Next: lens-mail verify setup (re-enable owner verification)");
       return;
     }
 
@@ -99,6 +106,7 @@ async function runVerify(args, deps) {
       const data = response.data.data || response.data;
       deps.processRef.stderr.write(`\n  verify:${data.code}\n\n`);
       deps.processRef.stderr.write(`  Expires in ${data.expires_in}s. Include "verify:${data.code}" in your email.\n\n`);
+      emitHint(deps, "Next: lens-mail verify code again when you need a fresh code");
       return;
     }
 
@@ -117,9 +125,11 @@ async function runVerify(args, deps) {
     deps.processRef.stderr.write("  Usage:\n");
     deps.processRef.stderr.write("    lens mail.verify code     → get current 6-digit code\n");
     deps.processRef.stderr.write("    Include \"verify:XXXXXX\" in your email to authenticate.\n\n");
+    emitHint(deps, "Next: lens-mail verify code (get the current code before sending)");
   } catch (err) {
     if (err instanceof MailSecurityExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailSecurityExit(3);
   }
 }
@@ -139,9 +149,11 @@ async function runBlock(args, deps) {
     const data = response.data.data || response.data;
     deps.processRef.stderr.write(`Blocked: ${data.blocked}\n`);
     if (data.reason) deps.processRef.stderr.write(`Reason: ${data.reason}\n`);
+    emitHint(deps, "Next: lens-mail blocked (see all blocked senders) or lens-mail quarantine");
   } catch (err) {
     if (err instanceof MailSecurityExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailSecurityExit(3);
   }
 }
@@ -159,9 +171,11 @@ async function runUnblock(args, deps) {
     if (response.status !== 200) return handleMailError(response, "unblock", deps);
     const data = response.data.data || response.data;
     deps.processRef.stderr.write(`Unblocked: ${data.unblocked}\n`);
+    emitHint(deps, "Next: lens-mail blocked (see remaining blocked senders)");
   } catch (err) {
     if (err instanceof MailSecurityExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailSecurityExit(3);
   }
 }
@@ -177,6 +191,7 @@ async function runBlocked(args, deps) {
 
     if (list.length === 0) {
       deps.processRef.stderr.write("No blocked senders.\n");
+      emitHint(deps, "No blocked senders. Block one: lens-mail block <email-or-@domain> [reason]");
       return;
     }
 
@@ -185,9 +200,11 @@ async function runBlocked(args, deps) {
       const reason = entry.reason ? ` — ${entry.reason}` : "";
       deps.processRef.stderr.write(`  ${entry.sender}${reason} (by ${entry.blocked_by})\n`);
     }
+    emitHint(deps, `Next: lens-mail unblock ${list[0].sender} (or lens-mail blocked to review)`);
   } catch (err) {
     if (err instanceof MailSecurityExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailSecurityExit(3);
   }
 }
@@ -203,6 +220,7 @@ async function runQuarantine(args, deps) {
 
     if (messages.length === 0) {
       deps.processRef.stderr.write("Quarantine is empty.\n");
+      emitHint(deps, "Nothing held. Check the inbox: lens-mail check (or list blocked senders: lens-mail blocked)");
       return;
     }
 
@@ -240,9 +258,11 @@ async function runRelease(args, deps) {
     if (response.status !== 200) return handleMailError(response, "release", deps);
     const data = response.data.data || response.data;
     deps.processRef.stderr.write(`Released: ${data.released}\n`);
+    emitHint(deps, `Next: lens-mail read ${messageId} (it is back in the inbox)`);
   } catch (err) {
     if (err instanceof MailSecurityExit) throw err;
     deps.consoleRef.error(`Network error: ${err.message}`);
+    emitHint(deps, "Check the identity and retry: lens-mail whoami");
     throw new MailSecurityExit(3);
   }
 }

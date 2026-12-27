@@ -140,6 +140,7 @@ function runMailCommand({ command, args, ...overrides }) {
   }
 
   deps.consoleRef.error(`Error: Unknown command: ${command}`);
+  deps.processRef.stderr.write("Run: lens-mail --help (list every command)\n");
   deps.processRef.exit(1);
 }
 

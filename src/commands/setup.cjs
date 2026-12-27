@@ -11,6 +11,7 @@ const {
   saveMailProfile,
 } = require("../config.cjs");
 const { mailRequest } = require("../client.cjs");
+const { emitHint } = require("./feedback.cjs");
 const { parseTemporaryTtl } = require("../temporary.cjs");
 
 const MAIL_SETUP_COMMANDS = new Set(["mail.setup", "mail.temp"]);
@@ -133,6 +134,7 @@ async function requestMailboxProvision(name, email, displayName, flags, deps) {
           ...(displayName ? { displayName } : {}),
           next,
         }, null, 2));
+        emitHint(deps, `Next: ${next}`);
       }
       return;
     }
@@ -141,18 +143,22 @@ async function requestMailboxProvision(name, email, displayName, flags, deps) {
     if (response.status === 429) {
       const retryAfter = response.data?.retryAfter || "unknown";
       deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+      emitHint(deps, "Wait for the retry window, then rerun the same setup command.");
       throw new MailSetupExit(4);
     }
     if (response.status === 400 || response.status === 422) {
       deps.consoleRef.error(`Error: ${response.data?.error || "Could not provision mailbox"}`);
+      emitHint(deps, 'Check the name and email, then retry: lens-mail setup --name <name> --email <you@example.com>');
       throw new MailSetupExit(5);
     }
     deps.consoleRef.error(`Error: HTTP ${response.status} — ${response.data?.error || "Unknown error"}`);
+    emitHint(deps, "Retry the same setup command; if it keeps failing, check the identity with lens-mail whoami.");
     throw new MailSetupExit(3);
   } catch (error) {
     if (error instanceof MailSetupExit) throw error;
     deps.processRef.stderr.write(" failed\n");
     deps.consoleRef.error(`Network error: ${error.message}`);
+    emitHint(deps, "Retry the same setup command.");
     throw new MailSetupExit(3);
   }
 }
@@ -169,6 +175,7 @@ async function verifyMailboxProvision(email, code, deps) {
     if (response.status === 429) {
       const retryAfter = response.data?.retryAfter || "unknown";
       deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+      emitHint(deps, "Wait for the retry window, then rerun the same verify command.");
       throw new MailSetupExit(4);
     }
     if (response.status === 400 || response.status === 422) {
@@ -176,14 +183,19 @@ async function verifyMailboxProvision(email, code, deps) {
       deps.consoleRef.error(`Error: ${message}`);
       if (/invalid or expired code|too many attempts/i.test(message)) {
         deps.consoleRef.error(`Request a new code: lens-mail setup --name <name> --email ${email}`);
+        emitHint(deps, `Next: lens-mail setup --name <name> --email ${email}`);
+      } else {
+        emitHint(deps, "Check the email and code, then retry the verify command.");
       }
       throw new MailSetupExit(5);
     }
     deps.consoleRef.error(`Error: HTTP ${response.status} — ${response.data?.error || "Unknown error"}`);
+    emitHint(deps, `Request a new code: lens-mail setup --name <name> --email ${email}`);
     throw new MailSetupExit(3);
   } catch (error) {
     if (error instanceof MailSetupExit) throw error;
     deps.consoleRef.error(`Network error: ${error.message}`);
+    emitHint(deps, "Retry the same verify command.");
     throw new MailSetupExit(3);
   }
 }
@@ -210,6 +222,7 @@ async function executeMailSetupCommand({ command, args, ...overrides }) {
       throw new MailSetupExit(5);
     }
     await verifyMailboxProvision(email, code, deps);
+    emitHint(deps, "Next: lens-mail whoami (then lens-mail check)");
     return true;
   }
 
@@ -302,24 +315,29 @@ async function executeTemporaryMailboxCommand({ command, args, ...overrides }) {
       deps.consoleRef.log(JSON.stringify({ address, mailboxId, mailboxType, expiresAt, configPath: deps.mailConfigPath }, null, 2));
       deps.processRef.stderr.write(`\nStored temporary credentials at ${deps.mailConfigPath} (mode 0600)\n`);
       deps.processRef.stderr.write(`Profile saved at ${deps.mailProfilesDir}/${profileName}.json\n`);
+      emitHint(deps, `Next: give ${address} to the service, then run: lens-mail wait --extract code --timeout 120 (or lens-mail check)`);
       return true;
     }
     deps.processRef.stderr.write(" failed\n");
     if (response.status === 429) {
       const retryAfter = response.data.retryAfter || "unknown";
       deps.consoleRef.error(`Rate limited. Retry in ${retryAfter}s`);
+      emitHint(deps, "Wait for the retry window, then rerun: lens-mail temp");
       throw new MailSetupExit(4);
     }
     if (response.status === 400 || response.status === 422) {
       deps.consoleRef.error(`Error: ${response.data.error || "Could not create temporary mailbox"}`);
+      emitHint(deps, "Fix the options and retry. Usage: lens-mail temp [--name <label>] [--ttl 1h]");
       throw new MailSetupExit(5);
     }
     deps.consoleRef.error(`Error: HTTP ${response.status} — ${response.data.error || "Unknown error"}`);
+    emitHint(deps, "Retry: lens-mail temp");
     throw new MailSetupExit(3);
   } catch (error) {
     if (error instanceof MailSetupExit) throw error;
     deps.processRef.stderr.write(" failed\n");
     deps.consoleRef.error(`Network error: ${error.message}`);
+    emitHint(deps, "Retry: lens-mail temp");
     throw new MailSetupExit(3);
   }
 }

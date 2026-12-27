@@ -1,6 +1,6 @@
 {
   "name": "@lens-cli/mail",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Free and open-source email for AI agents. Create inboxes, send and receive email, extract codes, and save attachments from the CLI.",
   "keywords": [
     "agent-mail",
