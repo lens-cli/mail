@@ -36,6 +36,9 @@ function fakeProvisionEnv() {
               if (sql.includes('SELECT id FROM mailboxes WHERE address = ?')) {
                 return mailboxes.find((mailbox) => mailbox.address === args[0]) || null;
               }
+              if (sql.includes('SELECT id FROM mailboxes WHERE verified_email = ?')) {
+                return mailboxes.find((mailbox) => mailbox.verified_email === args[0]) || null;
+              }
               if (sql.includes('SELECT expires_at FROM rate_limits')) {
                 const row = rateLimits.get(args[0]);
                 return row ? { expires_at: row.expires_at } : null;
@@ -95,6 +98,9 @@ function fakeProvisionEnv() {
               if (sql.includes('INSERT INTO mailboxes')) {
                 if (mailboxes.some((mailbox) => mailbox.address === args[1])) {
                   throw new Error('UNIQUE constraint failed: mailboxes.address');
+                }
+                if (args[4] && mailboxes.some((mailbox) => mailbox.verified_email === args[4])) {
+                  throw new Error('UNIQUE constraint failed: mailboxes.verified_email');
                 }
                 mailboxes.push({
                   id: String(args[0]),
@@ -389,6 +395,60 @@ describe('verified persistent provisioning', () => {
     await expect(response.json()).resolves.toMatchObject({ error: 'Could not send verification code' });
     expect(codes).toEqual([]);
     expect(mailboxes).toEqual([]);
+  });
+
+  it('rejects a provision request when the email verified another mailbox', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { env, mailboxes, codes } = fakeProvisionEnv();
+    mailboxes.push({
+      id: 'existing',
+      address: 'first@lenscli.com',
+      display_name: null,
+      domain: 'lenscli.com',
+      verified_email: 'owner@example.com',
+      mailbox_type: 'persistent',
+      status: 'active',
+    });
+
+    const response = await handleProvisionRequest(
+      post('/api/v1/mail/provision/request', { name: 'second', email: 'owner@example.com' }),
+      env,
+    );
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Could not provision mailbox' });
+    expect(codes).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects verification when the email verified another mailbox', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { env, codes, apiKeys, mailboxes } = fakeProvisionEnv();
+
+    await handleProvisionRequest(
+      post('/api/v1/mail/provision/request', { name: 'second', email: 'owner@example.com' }),
+      env,
+    );
+    const code = sentCode(fetchMock);
+    mailboxes.push({
+      id: 'existing',
+      address: 'first@lenscli.com',
+      display_name: null,
+      domain: 'lenscli.com',
+      verified_email: 'owner@example.com',
+      mailbox_type: 'persistent',
+      status: 'active',
+    });
+
+    const response = await handleProvisionVerify(
+      post('/api/v1/mail/provision/verify', { email: 'owner@example.com', code }),
+      env,
+    );
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Could not provision mailbox' });
+    expect(codes).toEqual([]);
+    expect(apiKeys).toEqual([]);
   });
 
   it('rate limits verification emails per address across IPs', async () => {

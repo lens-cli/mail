@@ -90,6 +90,11 @@ export async function handleProvisionRequest(request: Request, env: Env): Promis
   ).bind(address).first();
   if (existing) return validationError('Could not provision mailbox');
 
+  const usedEmail = await env.DB.prepare(
+    'SELECT id FROM mailboxes WHERE verified_email = ? LIMIT 1'
+  ).bind(email).first();
+  if (usedEmail) return validationError('Could not provision mailbox');
+
   const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
   const ipLimited = await checkProvisionRateLimit(env, ip);
   if (ipLimited) return rateLimited(ipLimited);
@@ -163,7 +168,10 @@ export async function handleProvisionVerify(request: Request, env: Env): Promise
   const existing = await env.DB.prepare(
     'SELECT id FROM mailboxes WHERE address = ?'
   ).bind(address).first();
-  if (existing) {
+  const usedEmail = await env.DB.prepare(
+    'SELECT id FROM mailboxes WHERE verified_email = ? LIMIT 1'
+  ).bind(email).first();
+  if (existing || usedEmail) {
     await env.DB.prepare('DELETE FROM mail_provision_codes WHERE id = ?').bind(row.id).run();
     return validationError('Could not provision mailbox');
   }

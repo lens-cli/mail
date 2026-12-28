@@ -327,7 +327,7 @@ async function runSend(args, deps) {
   try {
     deps.processRef.stderr.write(`Sending to ${to}...`);
     const response = await deps.mailRequest("POST", "/api/v1/mail/send", payload, identity.apiKey);
-    if (response.status === 200 || response.status === 201) {
+    if (response.status === 200 || response.status === 201 || response.status === 202) {
       deps.processRef.stderr.write(" sent\n");
       const sendData = response.data.data || response.data;
       deps.consoleRef.log(JSON.stringify(sendData, null, 2));
