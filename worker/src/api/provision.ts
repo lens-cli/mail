@@ -13,6 +13,12 @@ import { validateDisplayName } from '../lib/display-name';
 import { escapeHtml, oneLine, sendTransactionalEmail } from '../lib/transactional-email';
 import { normalizeRoomEmail } from './room-auth';
 import {
+  DISPOSABLE_EMAIL_ERROR,
+  SUSPENDED_EMAIL_ERROR,
+  findVerifiedMailbox,
+  isDisposableEmail,
+} from '../lib/email-rules';
+import {
   MAX_ACTIVE_TEMP_MAILBOXES,
   TEMPORARY_MAILBOX_TYPE,
   generateTemporaryLocalPart,
@@ -90,10 +96,13 @@ export async function handleProvisionRequest(request: Request, env: Env): Promis
   ).bind(address).first();
   if (existing) return validationError('Could not provision mailbox');
 
-  const usedEmail = await env.DB.prepare(
-    'SELECT id FROM mailboxes WHERE verified_email = ? LIMIT 1'
-  ).bind(email).first();
-  if (usedEmail) return validationError('Could not provision mailbox');
+  const usedEmail = await findVerifiedMailbox(env, email);
+  if (usedEmail) {
+    return validationError(
+      usedEmail.status === 'suspended' ? SUSPENDED_EMAIL_ERROR : 'Could not provision mailbox'
+    );
+  }
+  if (await isDisposableEmail(env, email)) return validationError(DISPOSABLE_EMAIL_ERROR);
 
   const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
   const ipLimited = await checkProvisionRateLimit(env, ip);
@@ -168,12 +177,18 @@ export async function handleProvisionVerify(request: Request, env: Env): Promise
   const existing = await env.DB.prepare(
     'SELECT id FROM mailboxes WHERE address = ?'
   ).bind(address).first();
-  const usedEmail = await env.DB.prepare(
-    'SELECT id FROM mailboxes WHERE verified_email = ? LIMIT 1'
-  ).bind(email).first();
+  const usedEmail = await findVerifiedMailbox(env, email);
+  if (usedEmail?.status === 'suspended') {
+    await env.DB.prepare('DELETE FROM mail_provision_codes WHERE id = ?').bind(row.id).run();
+    return validationError(SUSPENDED_EMAIL_ERROR);
+  }
   if (existing || usedEmail) {
     await env.DB.prepare('DELETE FROM mail_provision_codes WHERE id = ?').bind(row.id).run();
     return validationError('Could not provision mailbox');
+  }
+  if (await isDisposableEmail(env, email)) {
+    await env.DB.prepare('DELETE FROM mail_provision_codes WHERE id = ?').bind(row.id).run();
+    return validationError(DISPOSABLE_EMAIL_ERROR);
   }
 
   const mailboxId = ulid();

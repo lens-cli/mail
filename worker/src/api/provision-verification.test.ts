@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleApi } from './router';
 import { handleProvisionRequest, handleProvisionVerify } from './provision';
+import { DISPOSABLE_EMAIL_ERROR, SUSPENDED_EMAIL_ERROR } from '../lib/email-rules';
+import { hashKey } from '../lib/auth';
 import type { Env } from '../types';
 
 function fakeProvisionEnv() {
@@ -36,7 +38,7 @@ function fakeProvisionEnv() {
               if (sql.includes('SELECT id FROM mailboxes WHERE address = ?')) {
                 return mailboxes.find((mailbox) => mailbox.address === args[0]) || null;
               }
-              if (sql.includes('SELECT id FROM mailboxes WHERE verified_email = ?')) {
+              if (sql.includes('SELECT id, status FROM mailboxes WHERE verified_email = ?')) {
                 return mailboxes.find((mailbox) => mailbox.verified_email === args[0]) || null;
               }
               if (sql.includes('SELECT expires_at FROM rate_limits')) {
@@ -50,6 +52,18 @@ function fakeProvisionEnv() {
                   : null;
               }
               return null;
+            },
+            all: async () => {
+              if (sql.includes("lower(verified_email) LIKE '%@gmail.com'")) {
+                return {
+                  results: mailboxes.filter(
+                    (mailbox) =>
+                      mailbox.verified_email &&
+                      /@(gmail|googlemail)\.com$/i.test(mailbox.verified_email),
+                  ),
+                };
+              }
+              return { results: [] };
             },
             run: async () => {
               if (sql.includes('INSERT OR IGNORE INTO rate_limits')) {
@@ -138,6 +152,12 @@ function fakeProvisionEnv() {
     SEND_DOMAIN: 'lenscli.com',
     ZEPTOMAIL_TOKEN: 'token',
     ADMIN_KEY: 'lma_admin',
+    MAIL_BUCKET: {
+      get: async (key: string) =>
+        key === 'data/disposable_email_domains.txt'
+          ? { text: async () => 'mailinator.com\nprimitive.email\ntempmail.org\ntempmail.gg\nduck.com\n' }
+          : null,
+    },
   } as unknown as Env;
 
   return { env, mailboxes, codes, apiKeys, rateLimits };
@@ -466,5 +486,120 @@ describe('verified persistent provisioning', () => {
     }
     expect(statuses).toEqual([200, 200, 200, 429]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects a suspended email with a specific message and sends no code', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { env, codes, mailboxes } = fakeProvisionEnv();
+    mailboxes.push({
+      id: 'blocked',
+      address: 'first@lenscli.com',
+      display_name: null,
+      domain: 'lenscli.com',
+      verified_email: 'blocked@example.com',
+      mailbox_type: 'persistent',
+      status: 'suspended',
+    });
+
+    const response = await handleProvisionRequest(
+      post('/api/v1/mail/provision/request', { name: 'second', email: 'blocked@example.com' }),
+      env,
+    );
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: SUSPENDED_EMAIL_ERROR });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(codes).toEqual([]);
+  });
+
+  it('rejects Gmail aliases of a suspended email', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { env, mailboxes } = fakeProvisionEnv();
+    mailboxes.push({
+      id: 'blocked',
+      address: 'first@lenscli.com',
+      display_name: null,
+      domain: 'lenscli.com',
+      verified_email: 'blocked.user@gmail.com',
+      mailbox_type: 'persistent',
+      status: 'suspended',
+    });
+
+    for (const email of ['blocked.user+again@gmail.com', 'blockeduser@googlemail.com']) {
+      const response = await handleProvisionRequest(
+        post('/api/v1/mail/provision/request', { name: 'second', email }),
+        env,
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ error: SUSPENDED_EMAIL_ERROR });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects verification when the email became suspended and deletes the code', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { env, codes, apiKeys, mailboxes } = fakeProvisionEnv();
+
+    await handleProvisionRequest(
+      post('/api/v1/mail/provision/request', { name: 'second', email: 'owner@example.com' }),
+      env,
+    );
+    const code = sentCode(fetchMock);
+    mailboxes.push({
+      id: 'blocked',
+      address: 'first@lenscli.com',
+      display_name: null,
+      domain: 'lenscli.com',
+      verified_email: 'owner@example.com',
+      mailbox_type: 'persistent',
+      status: 'suspended',
+    });
+
+    const response = await handleProvisionVerify(
+      post('/api/v1/mail/provision/verify', { email: 'owner@example.com', code }),
+      env,
+    );
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: SUSPENDED_EMAIL_ERROR });
+    expect(codes).toEqual([]);
+    expect(apiKeys).toEqual([]);
+  });
+
+  it('rejects disposable email domains at request and verify', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { env, codes, apiKeys, mailboxes } = fakeProvisionEnv();
+
+    for (const email of ['lm-79b692@pale-cliff.primitive.email', 'owner@sub.mailinator.com']) {
+      const response = await handleProvisionRequest(
+        post('/api/v1/mail/provision/request', { name: 'agent', email }),
+        env,
+      );
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({ error: DISPOSABLE_EMAIL_ERROR });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const code = '123456';
+    codes.push({
+      id: 'pending',
+      email: 'owner@mailinator.com',
+      name: 'agent',
+      display_name: null,
+      code_hash: await hashKey(code),
+      attempts: 0,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const verified = await handleProvisionVerify(
+      post('/api/v1/mail/provision/verify', { email: 'owner@mailinator.com', code }),
+      env,
+    );
+    expect(verified.status).toBe(400);
+    await expect(verified.json()).resolves.toMatchObject({ error: DISPOSABLE_EMAIL_ERROR });
+    expect(codes).toEqual([]);
+    expect(apiKeys).toEqual([]);
+    expect(mailboxes).toEqual([]);
   });
 });

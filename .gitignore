@@ -7,3 +7,4 @@ worker/wrangler.toml
 worker/dns-setup.local.md
 /CLAUDE.md
 /.claude/
+worker/data/disposable_email_domains.txt
