@@ -7,11 +7,11 @@ when uploading updates.
 
 Source: the 2026-09-30 disposable-domain list from `doow-api`
 (`src/auth/email-verification/data/disposable_email_domains.txt`, 125,101 domains; upstream licence
-not confirmed) plus 20 newer domains added for lens-mail: `primitive.email`, `tempmail.com`,
+not confirmed) plus 21 newer domains added for lens-mail: `primitive.email`, `tempmail.com`,
 `tempmail.org`, `temp-mail.cc`, `temp-mail.app`, `tempmail.gg`, `tempmail.so`, `mailtemp.com`,
 `tempmailbox.com`, `mtoag.com`, `tempmailhub.com`, `throwaway.email`, `mailslurp.net`, `duck.com`,
-`mozmail.com`, `simplelogin.io`, `simplelogin.com`, `anonaddy.me`, `mail.cx`, `forwardemail.net`
-(125,121 total).
+`mozmail.com`, `simplelogin.io`, `simplelogin.com`, `anonaddy.me`, `mail.cx`, `forwardemail.net`,
+`agenticboxes.email` (125,122 total).
 
 Upload a new list with:
 
